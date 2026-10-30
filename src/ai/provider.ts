@@ -1,6 +1,6 @@
 import type {ChatRequest,ChatResponse,LLMProvider} from '../types/domain';
 
-export interface ProviderConfig {baseUrl:string;model:string;timeoutMs:number;maxRetries:number;concurrency:number;streaming?:boolean;pricePerMillionInput?:number;pricePerMillionOutput?:number}
+export interface ProviderConfig {baseUrl:string;model:string;timeoutMs:number;maxRetries:number;concurrency:number;streaming?:boolean;temperature?:number;maxTokens?:number;pricePerMillionInput?:number;pricePerMillionOutput?:number}
 export type Transport=(url:string,headers:Record<string,string>,body:string,signal:AbortSignal,onDelta?:((text:string)=>void))=>Promise<{status:number;json:unknown}>;
 const wait=(ms:number)=>new Promise<void>(resolve=>setTimeout(resolve,ms));
 export class CompatibleProvider implements LLMProvider {
@@ -36,7 +36,7 @@ export class CompatibleProvider implements LLMProvider {
                 const cancel=()=>controller.abort();signal?.addEventListener('abort',cancel,{once:true});
                 let timer:ReturnType<typeof setTimeout>|undefined;
                 try{
-                    const task=this.transport(`${url.toString().replace(/\/$/,'')}/chat/completions`,{'Content-Type':'application/json',Authorization:`Bearer ${this.key()}`},JSON.stringify({model:request.model??this.settings.model,messages:request.messages,temperature:request.temperature??0.3,max_tokens:request.maxTokens??2048,stream:!!onDelta,...onDelta?{stream_options:{include_usage:true}}:{},...request.responseFormat==='json'?{response_format:{type:'json_object'}}:{}}),controller.signal,onDelta);
+                    const task=this.transport(`${url.toString().replace(/\/$/,'')}/chat/completions`,{'Content-Type':'application/json',Authorization:`Bearer ${this.key()}`},JSON.stringify({model:request.model??this.settings.model,messages:request.messages,temperature:request.temperature??this.settings.temperature??0.3,max_tokens:request.maxTokens??this.settings.maxTokens??2048,stream:!!onDelta,...onDelta?{stream_options:{include_usage:true}}:{},...request.responseFormat==='json'?{response_format:{type:'json_object'}}:{}}),controller.signal,onDelta);
                     const timeout=new Promise<never>((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(new Error('llm_timeout'));},this.settings.timeoutMs);});
                     const cancellation=new Promise<never>((_,reject)=>{controller.signal.addEventListener('abort',()=>reject(new Error(signal?.aborted?'llm_aborted':'llm_timeout')),{once:true});});
                     if(controller.signal.aborted)throw new Error(signal?.aborted?'llm_aborted':'llm_timeout');

@@ -1,10 +1,12 @@
+import {h,render} from 'preact';
+import {RichContent} from './rich-content';
 import {App,Modal,Setting} from 'obsidian';
 export function confirm(app:App,title:string,description:string):Promise<boolean>{
     return new Promise(resolve=>{
-        let done=false;
+        let done=false;let preview:HTMLElement|undefined;
         class Confirm extends Modal {
-            onOpen(){this.titleEl.setText(title);this.contentEl.createEl('p',{text:description,cls:'examflow-preview'});new Setting(this.contentEl).addButton(b=>b.setButtonText('取消').onClick(()=>this.close())).addButton(b=>b.setButtonText('确认').setCta().onClick(()=>{done=true;this.close();}));}
-            onClose(){this.contentEl.empty();resolve(done);}
+            onOpen(){this.titleEl.setText(title);preview=this.contentEl.createEl('div',{cls:'examflow-preview'});render(h(RichContent,{app,text:description}),preview);new Setting(this.contentEl).addButton(b=>b.setButtonText('取消').onClick(()=>this.close())).addButton(b=>b.setButtonText('确认').setCta().onClick(()=>{done=true;this.close();}));}
+            onClose(){if(preview)render(null,preview);this.contentEl.empty();resolve(done);}
         }
         new Confirm(app).open();
     });

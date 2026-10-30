@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { ExamConfig, Question } from '../types/domain';
 
 const strings = z.array(z.string());
-const rubric = z.object({id: z.string(), description: z.string().min(1), points: z.number().positive(), requiredPoints: strings.optional()});
+const rubric = z.object({id: z.string(), description: z.string().min(1), points: z.number().positive(), requiredPoints: strings.optional(), knowledgePointIds:strings.optional()});
 const answer = z.discriminatedUnion('kind', [
     z.object({kind: z.literal('single_choice'), optionKey: z.string()}),
     z.object({kind: z.literal('multiple_choice'), optionKeys: strings.min(1)}),

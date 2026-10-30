@@ -39,17 +39,17 @@ export class Storage {
         }
     }
     writeJson(path:string,value:unknown):Promise<void> {return this.writeText(path,JSON.stringify(value,null,2));}
-    writeText(path:string,content:string):Promise<void> {
+    writeText(path:string,content:string,expected?:string|null):Promise<void> {
         safePath(path);
         const previous=this.queues.get(path)??Promise.resolve();
-        const next=previous.catch(()=>{}).then(()=>this.write(path,content)); this.queues.set(path,next);
+        const next=previous.catch(()=>{}).then(()=>this.write(path,content,expected)); this.queues.set(path,next);
         return next;
     }
-    private async write(path:string,content:string):Promise<void> {
+    private async write(path:string,content:string,expected?:string|null):Promise<void> {
         await this.mkdir(path.split('/').slice(0,-1).join('/'));
         const current=await this.adapter.exists(path)?await this.adapter.read(path):null;
         // Unread existing files must be loaded explicitly before overwriting.
-        const base=this.baseline.has(path)?this.baseline.get(path):null;
+        const base=expected!==undefined?(expected===null?null:hash(expected)):this.baseline.has(path)?this.baseline.get(path):null;
         const currentHash=current===null?null:hash(current);
         const conflict=async()=>{
             const suffix=path.lastIndexOf('.'), copy=suffix>=0?`${path.slice(0,suffix)}.conflict-${this.deviceId}-${Date.now()}${path.slice(suffix)}`:`${path}.conflict-${this.deviceId}-${Date.now()}`;
@@ -78,7 +78,7 @@ export class Storage {
                     else throw new FlowError('write_failed',`当前适配器不支持原子更新；原文件未修改，内容保留于 ${temp}，请升级 Obsidian`);
                 }
                 this.baseline.set(path,hash(content));
-                if(await this.adapter.exists(temp))await this.adapter.remove(temp);
+                try{if(await this.adapter.exists(temp))await this.adapter.remove(temp);}catch{/* The target is committed; failed temporary cleanup must not repeat the mutation. */}
                 return;
             }catch(error){if(error instanceof FlowError)throw error; if(attempt===1)throw new FlowError('write_failed',`保存失败，临时文件已保留：${temp}；请重试或导出备份`);}
         }

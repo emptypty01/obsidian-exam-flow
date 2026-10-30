@@ -15,9 +15,13 @@ import {validateExam} from './data/config';
 import {newQuestion} from './seed';
 import {paperRequirements} from './domain/core-paper';
 import {subjectType} from './data/compact-banks';
-import {generatePaperQuestions} from './ai/paper-questions';
 import {readStream} from './ai/stream';
 import {validateQuestion,duplicateSimilarity,normalizeStem} from './domain/validation';
+import {safePath} from './data/storage';
+import {LoopStore} from './learning/store';
+import {KnowledgeNotes} from './learning/notes';
+import {WrongAnalysis,type AnalysisScope} from './learning/analysis';
+import {LearningGeneration} from './learning/generation';
 
 export const VIEW='examflow-main';
 export default class ExamFlowPlugin extends Plugin {
@@ -26,6 +30,10 @@ export default class ExamFlowPlugin extends Plugin {
     apiKey=''; route='home'; listeners=new Set<()=>void>();cacheKey='';
     operationController?:AbortController;
     aiProgress='';
+    learning!:LoopStore; knowledgeNotes!:KnowledgeNotes; wrongAnalysis!:WrongAnalysis; learningGeneration!:LearningGeneration;
+    lastLearningPayload:unknown;
+    private learningScope='';
+    private learningScopeNow(){return JSON.stringify({enabled:this.settings.privacy.aiEnabled,grants:this.settings.privacy.learningGrants,endpoint:this.settings.llm.baseUrl,model:this.settings.llm.model,folder:this.settings.knowledgeFolder,images:this.settings.llm.supportsImages});}
     loadDevice(key:string):unknown{return typeof this.app.loadLocalStorage==='function'?this.app.loadLocalStorage(key):null;}
     saveDevice(key:string,value:unknown){if(typeof this.app.saveLocalStorage==='function')this.app.saveLocalStorage(key,value);}
     get activeExam(){return this.repo.exams.find(e=>e.id===this.settings.activeExamId)??this.repo.exams[0]!;}
@@ -53,6 +61,9 @@ export default class ExamFlowPlugin extends Plugin {
         try{await this.repo.load();await this.repo.migrateBanks();}catch(error){this.error(error);throw error;}
         this.service=new ExamService(this.repo,this.notify,this.error);await this.service.recover();
         this.createProvider();
+        await this.initializeLearning();
+        this.registerEvent(this.app.vault.on('rename',(file,oldPath)=>{if(!this.learning.state.points.some(p=>p.path===oldPath||p.path.startsWith(oldPath+'/')))return;this.run(async()=>{await this.learning.mutate(s=>{for(const p of s.points)if(p.path===oldPath||p.path.startsWith(oldPath+'/'))p.path=file.path+p.path.slice(oldPath.length);for(const r of s.revisions)if(r.path===oldPath||r.path.startsWith(oldPath+'/'))r.path=file.path+r.path.slice(oldPath.length);});});}));
+        this.registerObsidianProtocolHandler('examflow',params=>this.run(async()=>{const a=this.repo.attempts.find(a=>a.id===params.attempt);if(!a)throw new Error('原答卷已删除或不在当前知识库');await this.service.resume(a);this.route=a.status==='in_progress'?'exam':'report';await this.open();if(params.question)window.setTimeout(()=>document.getElementById(`ef-report-${params.question}`)?.scrollIntoView({block:'start'}),100);}));
         this.registerView(VIEW,leaf=>new ExamFlowView(leaf,this));
         this.addRibbonIcon('graduation-cap','打开 ExamFlow',()=>this.run(()=>this.open()));
         const commands=[['open','打开 ExamFlow','home'],['generate','开始组卷','generate'],['wrong','打开错题中心','wrong'],['history','打开试卷历史','history']] as const;
@@ -65,7 +76,7 @@ export default class ExamFlowPlugin extends Plugin {
         this.registerDomEvent(window,'blur',()=>{this.run(()=>this.service.flush());});
         this.registerDomEvent(window,'beforeunload',()=>{void this.service.flush().catch(this.error);});
     }
-    onunload(){void this.service?.flush().catch(this.error);this.apiKey='';}
+    onunload(){this.operationController?.abort();void this.service?.flush().catch(this.error);this.apiKey='';}
     async saveSettings(){await this.saveData(parseSettings(this.settings));}
     createProvider(){
         this.provider=new CompatibleProvider(this.settings.llm,()=>this.apiKey,async(url,headers,body,signal,onDelta)=>{
@@ -82,6 +93,14 @@ export default class ExamFlowPlugin extends Plugin {
         const usage=this.loadDevice('examflow.usage');this.provider.usage=Array.isArray(usage)?usage:[];
         this.provider.onUsage=()=>{this.provider.usage=this.provider.usage.slice(-500);this.saveDevice('examflow.usage',this.provider.usage);this.notify();};
     }
+    async initializeLearning(){
+        this.learning=new LoopStore(this.repo);await this.learning.load();
+        this.knowledgeNotes=new KnowledgeNotes(this.learning,()=>this.settings.knowledgeFolder,async(path,before,after)=>confirm(this.app,'知识点笔记有人工修改',`${path}\n\n当前 AI 区域：\n${before}\n\n建议更新为：\n${after}\n\n确认仅替换 AI 区域，人工补充区保留？`));
+        const learningProvider=()=>({id:this.provider.id,chat:async(request:ChatRequest,signal?:AbortSignal)=>{if(!this.settings.privacy.aiEnabled||this.learningScope!==this.learningScopeNow())throw new Error('模型、目录或授权已变化，请重新发起操作');this.lastLearningPayload=request;this.notify();return this.provider.chat(request,signal);}});
+        this.wrongAnalysis=new WrongAnalysis(this.learning,this.knowledgeNotes,learningProvider,this.learningConsent,()=>!!this.settings.llm.supportsImages,this.readLearningImage,this.notify);
+        this.learningGeneration=new LearningGeneration(this.learning,()=>this.settings.knowledgeFolder,learningProvider,this.learningConsent,()=>!!this.settings.llm.supportsImages,this.readLearningImage,()=>`${this.settings.llm.baseUrl}:${this.settings.llm.model}`);
+        const pending=await this.learningGeneration.recover();if(pending.length)new Notice(`有 ${pending.length} 个组卷保存任务待恢复，请在试卷历史处理`,10000);
+    }
     async open(){let leaf=this.app.workspace.getLeavesOfType(VIEW)[0];if(!leaf){leaf=this.app.workspace.getLeaf('tab');await leaf.setViewState({type:VIEW,active:true});}this.app.workspace.revealLeaf(leaf);this.notify();}
     async aiConsent(title:string,payload:unknown):Promise<boolean>{
         if(!this.settings.privacy.aiEnabled)throw new Error('请先在设置启用 AI 数据发送');
@@ -93,12 +112,49 @@ export default class ExamFlowPlugin extends Plugin {
         const own=!this.operationController;if(own)this.operationController=new AbortController();
         try{return await this.provider.chat(request,signal??this.operationController?.signal);}finally{if(own)this.operationController=undefined;}
     }
+    learningConsent=async(purpose:'analysis'|'generation',examId:string,subjectIds:string[],payload:unknown,images:boolean)=>{
+        if(!this.settings.privacy.aiEnabled)throw new Error('请先在设置启用 AI 数据发送');
+        const scope=JSON.stringify({purpose,examId,subjectIds:[...subjectIds].sort(),endpoint:this.settings.llm.baseUrl,model:this.settings.llm.model,folder:this.settings.knowledgeFolder,images});
+        this.lastLearningPayload=payload;
+        if(this.settings.privacy.learningGrants.includes(scope)){this.learningScope=this.learningScopeNow();return true;}
+        if(!await confirm(this.app,'学习闭环数据发送授权',`${purpose==='analysis'?'错题分析':'AI 出题'}将发送所选范围的题目、作答、评分、相关笔记${images?'及关联图片':''}到当前模型。相同用途和范围后续点击直接执行；可在设置查看发送内容或撤回授权。\n${JSON.stringify({scope:JSON.parse(scope),preview:payload},null,2)}`))return false;
+        this.settings.privacy.learningGrants.push(scope);await this.saveSettings();this.learningScope=this.learningScopeNow();return true;
+    };
+    readLearningImage=async(path:string)=>{
+        path=safePath(path);
+        if(!/\.(png|jpe?g|gif|webp)$/i.test(path))throw new Error(`模型图片格式不支持：${path}`);
+        if(!await this.app.vault.adapter.exists(path))throw new Error(`图片附件缺失：${path}`);
+        const data=new Uint8Array(await this.app.vault.adapter.readBinary(path));
+        if(data.length>12*1024*1024)throw new Error('单张图片超过 12MB，请先缩小后重试');
+        let binary='';for(let i=0;i<data.length;i+=8192)binary+=String.fromCharCode(...data.subarray(i,i+8192));
+        const ext=path.split('.').at(-1)!.toLowerCase(),mime=ext==='jpg'?'jpeg':ext;
+        return `data:image/${mime};base64,${btoa(binary)}`;
+    };
+    async analyzeWrong(scope:AnalysisScope){const result=await this.wrongAnalysis.run(scope,this.operationController?.signal);this.notify();new Notice(`分析完成 ${result.completed}，跳过 ${result.skipped}，失败 ${result.failed}；详情见错题中心`,8000);}
+    learningPayloadText(){return JSON.stringify(this.lastLearningPayload??'本次会话尚无发送记录',(_key,value:unknown)=>typeof value==='string'&&value.startsWith('data:image/')?`[本地图片数据，${value.length} 字符]`:value,2);}
+    async changeKnowledgeFolder(value:string){
+        const folder=safePath(value.trim());if(folder===this.settings.knowledgeFolder)return;
+        const action=await choose(this.app,'更改知识点目录',`当前：${this.settings.knowledgeFolder}\n目标：${folder}\n迁移仅移动插件管理的笔记；手写参考笔记保留原位置。`,['迁移原笔记','改用新目录','取消']);
+        if(!action||action==='取消')return;
+        if(action==='迁移原笔记')await this.knowledgeNotes.migrate(folder);
+        this.settings.knowledgeFolder=folder;await this.saveSettings();this.notify();
+    }
+    async openKnowledgeNote(pointId:string){
+        const point=this.learning.state.points.find(p=>p.id===pointId);if(!point)throw new Error('知识点不存在');
+        if(!await this.app.vault.adapter.exists(point.path)){
+            const action=await choose(this.app,'知识点笔记已删除',point.path,['恢复笔记','解除关联','取消']);
+            if(action==='解除关联'){await this.knowledgeNotes.repair(pointId,'detach');this.notify();return;}
+            if(action!=='恢复笔记')return;
+            await this.knowledgeNotes.repair(pointId,'restore');
+        }
+        await this.app.workspace.openLinkText(point.path,'',false);
+    }
     async backup(){await this.service.flush();const path=await writeBackup(this.repo,this.settings);this.settings.backup.lastBackupAt=now();await this.saveSettings();new Notice(`备份已保存：${path}`);}
     async restore(){
         const file=await pickFile('.json');if(!file)return;
         const bundle=parseBundle(JSON.parse(await file.text())),conflicts=previewBundle(this.repo,bundle);
         const action=await choose(this.app,'恢复预览',`题库 ${bundle.banks.length}，知识点 ${bundle.knowledgePoints.length}，答卷 ${bundle.attempts.length}；冲突：${conflicts.join('、')||'无'}。先备份现有数据；历史试卷与已交卷答案保持锁定。`,['合并并保留本地冲突项','合并并使用备份冲突项','取消']);if(!action||action==='取消')return;
-        await this.service.flush();await restoreBundle(this.repo,bundle,action==='合并并使用备份冲突项'?'use_backup':'keep_local');if(bundle.settings&&action==='合并并使用备份冲突项'){this.settings=parseSettings({...bundle.settings,dataFolder:this.settings.dataFolder});this.apiKey='';this.saveDevice('examflow.apiKey',null);await this.saveSettings();this.createProvider();}if(this.service.current){const restored=this.repo.attempts.find(a=>a.id===this.service.current!.id);this.service.current=restored?clone(restored):undefined;}this.notify();new Notice('恢复完成');
+        await this.service.flush();await restoreBundle(this.repo,bundle,action==='合并并使用备份冲突项'?'use_backup':'keep_local');await this.learning.load();if(bundle.settings&&action==='合并并使用备份冲突项'){this.settings=parseSettings({...bundle.settings,dataFolder:this.settings.dataFolder});this.apiKey='';this.saveDevice('examflow.apiKey',null);await this.saveSettings();this.createProvider();}if(this.service.current){const restored=this.repo.attempts.find(a=>a.id===this.service.current!.id);this.service.current=restored?clone(restored):undefined;}this.notify();new Notice('恢复完成');
     }
     async importBank(){
         const file=await pickFile('.json');if(!file)return;const raw=JSON.parse(await file.text());
@@ -114,13 +170,16 @@ export default class ExamFlowPlugin extends Plugin {
     async generateExamPaper(config:PaperConfig):Promise<Paper>{
         const exam=this.repo.exams.find(e=>e.id===config.examId);if(!exam)throw new Error('考试不存在');
         const req=paperRequirements(config,exam,this.repo.questions);
-        let generated:import('./types/domain').Question[]=[];
         if(req.aiCount){
-            if(!await this.aiConsent('AI 出题内容预览',{exam:exam.name,subject:req.subject.name,type:req.type,count:req.aiCount,instruction:config.instruction??''}))throw new Error('已取消 AI 出题');
-            generated=await generatePaperQuestions(this.provider,config,exam,this.repo.questions,this.operationController?.signal);
-            if(!await confirm(this.app,'采用 AI 题目',`以下题目为 AI 创作，不是真题。请核对后确认采用：\n${JSON.stringify(generated.map(q=>({stem:q.stem,options:q.options,answer:q.answer,explanation:q.explanation})),null,2)}`))throw new Error('未采用 AI 题，未保存试卷');
+            const commitId=await this.learningGeneration.draft(config,this.operationController?.signal);
+            return this.adoptGeneratedPaper(commitId);
         }
-        return this.service.generateCore(config,generated);
+        return this.service.generateCore(config);
+    }
+    async adoptGeneratedPaper(commitId:string){
+        const commit=this.learning.state.commits.find(c=>c.id===commitId);if(!commit)throw new Error('生成任务不存在');
+        if(commit.status==='draft'&&!await confirm(this.app,'采用 AI 题目并入库',`以下为 AI 创作，自动校验通过，未人工核实。确认采用后自动入题库并保存试卷。\n${JSON.stringify(commit.questions.map(q=>({stem:q.stem,options:q.options,answer:q.answer,explanation:q.explanation,knowledgePointIds:q.knowledgePointIds,sources:q.extra?.learningSources})),null,2)}`))throw new Error('未采用；生成结果保留为草稿，尚未入库');
+        const paper=await this.learningGeneration.adopt(commitId);this.notify();return paper;
     }
     exportBank(markdown=false){const questions=this.repo.questions;download(markdown?'ExamFlow-题库.md':'ExamFlow-题库.json',markdown?questions.map((q,i)=>`## ${i+1}. ${q.stem}\n\n${q.options?.map(o=>`${o.key}. ${o.text}`).join('\n')??''}\n\n来源：${q.source.type} / ${q.source.nature}\n\n答案：${JSON.stringify(q.answer)}\n\n${q.explanation??''}`).join('\n\n'):JSON.stringify({format:'examflow-bank',schemaVersion:1,questions},null,2));}
     async importExam(){
@@ -163,15 +222,19 @@ class SettingsTab extends PluginSettingTab {
         const p=this.plugin,s=p.settings,c=this.containerEl;c.empty();c.createEl('h2',{text:'ExamFlow 设置'});
         new Setting(c).setName('当前考试').addDropdown(d=>{for(const e of p.repo.exams)d.addOption(e.id,e.name);d.setValue(p.activeExam.id).onChange(v=>{s.activeExamId=v;p.run(()=>p.saveSettings());p.notify();});});
         new Setting(c).setName('数据目录').setDesc(`${s.dataFolder}；更改目录需先备份并重启插件。`).addText(t=>t.setValue(s.dataFolder).onChange(v=>{s.dataFolder=v;p.run(()=>p.saveSettings());}));
-        new Setting(c).setName('AI 数据发送').setDesc('默认关闭；每次发送均预览并确认。').addToggle(t=>t.setValue(s.privacy.aiEnabled).onChange(v=>{s.privacy.aiEnabled=v;p.run(()=>p.saveSettings());}));
-        for(const [key,name]of [['baseUrl','Base URL'],['model','模型']]as const)new Setting(c).setName(name).addText(t=>t.setValue(s.llm[key]).onChange(v=>{s.llm[key]=v;p.createProvider();p.run(()=>p.saveSettings());}));
+        let knowledgeFolder=s.knowledgeFolder;
+        new Setting(c).setName('知识点笔记目录').setDesc('vault 根相对路径；自动分析输出和 AI 出题共同使用，包含子目录中的 Markdown。').addText(t=>t.setValue(knowledgeFolder).onChange(v=>{knowledgeFolder=v;})).addButton(b=>b.setButtonText('应用目录').onClick(()=>p.run(async()=>{await p.changeKnowledgeFolder(knowledgeFolder);this.display();})));
+        new Setting(c).setName('AI 数据发送').setDesc('默认关闭；学习闭环首次授权后，相同用途和范围直接执行。其他 AI 操作保留发送预览。').addToggle(t=>t.setValue(s.privacy.aiEnabled).onChange(v=>{if(!v)p.operationController?.abort();s.privacy.aiEnabled=v;p.run(()=>p.saveSettings());}));
+        new Setting(c).setName('模型支持图片').setDesc('仅在当前模型支持图片输入时启用；未启用时含图任务保留待分析。').addToggle(t=>t.setValue(!!s.llm.supportsImages).onChange(v=>{s.llm.supportsImages=v;p.run(()=>p.saveSettings());}));
+        new Setting(c).setName('学习闭环发送授权').setDesc(`已授权范围 ${s.privacy.learningGrants.length} 个；更换模型、目录或扩大范围时重新确认。`).addButton(b=>b.setButtonText('查看最近发送内容').onClick(()=>p.run(()=>confirm(p.app,'最近发送内容',p.learningPayloadText())))).addButton(b=>b.setButtonText('撤回授权').onClick(()=>p.run(async()=>{p.operationController?.abort();s.privacy.learningGrants=[];await p.saveSettings();this.display();})));
+        for(const [key,name]of [['baseUrl','Base URL'],['model','模型']]as const)new Setting(c).setName(name).addText(t=>t.setValue(s.llm[key]).onChange(v=>{p.operationController?.abort();s.llm[key]=v;p.createProvider();p.run(()=>p.saveSettings());}));
         new Setting(c).setName('API Key').setDesc('默认仅在本次会话使用，不写入 vault。').addText(t=>{t.inputEl.type='password';t.setValue(p.apiKey).onChange(v=>{p.apiKey=v;if(s.llm.apiKeyMode==='device')p.saveDevice('examflow.apiKey',v);});});
         new Setting(c).setName('在此设备记住密钥').setDesc('设备本地为明文存储，并非加密保险箱；不随 vault 同步。').addToggle(t=>t.setValue(s.llm.apiKeyMode==='device').onChange(v=>{if(v&&typeof p.app.saveLocalStorage!=='function'){new Notice('当前宿主不支持设备存储，密钥仍仅保存在会话');return;}s.llm.apiKeyMode=v?'device':'session';p.saveDevice('examflow.apiKey',v?p.apiKey:null);p.run(()=>p.saveSettings());}));
         new Setting(c).setName('清除本地密钥').addButton(b=>b.setButtonText('清除').onClick(()=>{p.apiKey='';p.saveDevice('examflow.apiKey',null);this.display();}));
         new Setting(c).setName('连接测试').addButton(b=>b.setButtonText('预览并测试').onClick(()=>p.run(async()=>{const result=await p.aiChat({messages:[{role:'user',content:'Reply OK'}]});if(result)new Notice('模型响应成功');}))).addButton(b=>b.setButtonText('取消请求').onClick(()=>p.operationController?.abort()));
         new Setting(c).setName('高级配置').setDesc('超时、重试、并发与价格；流式失败时回退非流式请求。').addButton(b=>b.setButtonText('编辑').onClick(()=>editJson(p.app,'高级配置',{llm:s.llm},async value=>{
             if(value.llm.timeoutMs<1000||value.llm.maxRetries<0||value.llm.maxRetries>2||value.llm.concurrency<1||value.llm.concurrency>5)throw new Error('超时至少 1000ms；重试 0–2；并发 1–5');
-            s.llm=value.llm;await p.saveSettings();p.createProvider();
+            p.operationController?.abort();s.llm=value.llm;await p.saveSettings();p.createProvider();
         })));
         new Setting(c).setName('备份与恢复').setDesc(`上次备份：${s.backup.lastBackupAt??'尚无'}`).addButton(b=>b.setButtonText('备份').onClick(()=>p.run(()=>p.backup()))).addButton(b=>b.setButtonText('恢复').onClick(()=>p.run(()=>p.restore())));
         new Setting(c).setName('考试配置').setDesc('JSON 或含 JSON 代码块的 Markdown；科目、章节与考纲骨架可编辑。').addButton(b=>b.setButtonText('导入').onClick(()=>p.run(()=>p.importExam()))).addButton(b=>b.setButtonText('编辑').onClick(()=>editJson(p.app,'考试配置',p.repo.exams,async values=>{await p.repo.saveExams(values.map(validateExam));p.notify();})));

@@ -49,14 +49,19 @@ export function submitAttempt(paper: Paper, attempt: Attempt, at = new Date()): 
     next.score = {totalPoints:paper.totalPoints,earnedPoints:round(perQuestion.reduce((n,s) => n+s.earnedPoints,0)),accuracy:perQuestion.filter(s => s.correct === true).length / (perQuestion.length || 1),perQuestion,manualAdjustments:[],gradedAt:at.toISOString()};
     next.report = buildReport(paper,next); return next;
 }
-export function adjustScore(paper: Paper, attempt: Attempt, questionId: string, points: number, reason: string): Attempt {
+export function adjustScore(paper: Paper, attempt: Attempt, questionId: string, points: number, reason: string,dimensions?:{rubricItemId:string;points:number}[]): Attempt {
     if (!['submitted','graded'].includes(attempt.status) || !attempt.score) throw new Error('请先交卷');
     const item = paper.items.find(i => i.questionId === questionId);
     if (!item || !item.snapshot.scoringRule.manualOverrideAllowed || !Number.isFinite(points) || points < 0 || points > item.points || !reason.trim()) throw new Error('改分须在分值范围内并填写原因');
+    if(dimensions){
+        const answer=item.snapshot.answer;
+        if(answer.kind!=='subjective'||dimensions.length!==answer.rubric.length||new Set(dimensions.map(d=>d.rubricItemId)).size!==dimensions.length||dimensions.some(d=>{const r=answer.rubric.find(r=>r.id===d.rubricItemId);return !r||!Number.isFinite(d.points)||d.points<0||d.points>r.points;})||Math.abs(dimensions.reduce((n,d)=>n+d.points,0)-points)>0.001)throw new Error('维度评分须完整、唯一、在范围内且合计等于总分');
+    }
     const next = clone(attempt), score = next.score!;
     const s = score.perQuestion.find(s => s.questionId === questionId)!;
     score.manualAdjustments.push({...meta('adjustment'),questionId,originalPoints:s.earnedPoints,adjustedPoints:points,reason,adjustedAt:now()});
     s.earnedPoints = points; s.correct = points === s.points ? true : points > 0 ? 'partial' : false; s.manualAdjusted = true; s.detail = reason;
+    s.dimensionScores=dimensions;
     score.earnedPoints = round(score.perQuestion.reduce((n,s) => n+s.earnedPoints,0)); score.accuracy = score.perQuestion.filter(s => s.correct === true).length / score.perQuestion.length;
     const allConfirmed = paper.items.every(i => i.snapshot.answer.kind !== 'subjective' || score.perQuestion.find(s => s.questionId === i.questionId)?.manualAdjusted);
     next.status = allConfirmed ? 'graded' : 'submitted'; next.updatedAt = now(); next.report = buildReport(paper,next); return next;

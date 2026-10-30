@@ -46,3 +46,11 @@
 .ef-performance { width: 100%; border-collapse: collapse; table-layout: fixed; overflow-wrap: anywhere; }
 .ef-performance th, .ef-performance td { text-align: left; padding: 10px 6px; border-bottom: 1px solid var(--background-modifier-border); }
 @media (max-width: 600px) { .ef-root { padding: 12px; } .ef-root nav { gap: 6px; } .ef-metrics { gap: 16px; } .ef-root button { flex-shrink: 0; } .ef-row { display: block; } }
+
+.ef-rich-content { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ef-image { display: block; margin: 12px 0; max-width: 100%; }
+.ef-image a { display: inline-block; max-width: 100%; }
+.ef-image img { display: block; max-width: 100%; height: auto; background: white; border-radius: 4px; }
+.ef-image a:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 3px; }
+.ef-image-missing { display: block; padding: 8px; color: var(--text-error); border: 1px solid var(--background-modifier-border); }
+.ef-content-preview { margin: 8px 0; }

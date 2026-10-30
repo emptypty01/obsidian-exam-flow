@@ -5,9 +5,10 @@ import {risk} from './review';
 
 export function wrongQuestions(attempts: Attempt[], papers: Paper[], statuses: Record<string,WrongQuestionStatus>): WrongQuestionEntry[] {
     const result = new Map<string,WrongQuestionEntry>();
-    for (const attempt of [...attempts].filter(a => a.status === 'graded').sort((a,b) => (a.submittedAt??a.createdAt).localeCompare(b.submittedAt??b.createdAt))) {
+    for (const attempt of [...attempts].filter(a => a.status === 'graded'||a.status==='submitted').sort((a,b) => (a.submittedAt??a.createdAt).localeCompare(b.submittedAt??b.createdAt))) {
         for (const s of attempt.score?.perQuestion ?? []) {
             const item = papers.find(p => p.id === attempt.paperId)?.items.find(i => i.questionId === s.questionId);
+            if(!item||(item.snapshot.answer.kind==='subjective'&&!s.manualAdjusted))continue;
             const entry = result.get(s.questionId) ?? {questionId:s.questionId,question:item?.snapshot,wrongCount:0,lastWrongAt:'',lastResult:'unanswered' as const,attemptIds:[],errorReasons:[],mastered:statuses[s.questionId]?.mastered??false};
             entry.lastResult = s.correct === true ? 'correct' : answered(attempt.answers[s.questionId]?.answer) ? 'wrong' : 'unanswered';
             if (s.correct !== true) { entry.wrongCount++; entry.lastWrongAt=attempt.submittedAt!; entry.attemptIds.push(attempt.id); }

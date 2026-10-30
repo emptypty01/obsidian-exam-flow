@@ -12,6 +12,7 @@ interface CompactQuestion {
     tags?:string[];chapterIds?:string[];syllabusNodeIds?:string[];knowledgePointIds?:string[];duplicateOf?:string;
     scoringRule?:Question['scoringRule'];
     ai?:string[];
+    learningSources?:{path:string;version:string}[];
 }
 interface CompactFile {schemaVersion:2;examId:string;subjectId:string;type:Question['type'];tags?:string[];ai?:string[];sources:Question['source'][];questions:CompactQuestion[]}
 interface BankEntry {bank:Omit<QuestionBank,'questions'>;files:string[]}
@@ -48,6 +49,7 @@ function encode(questions:Question[],type:Question['type']):CompactFile {
         if(q.reviewStatus!=='approved')result.reviewStatus=q.reviewStatus;
         if(stable(q.tags)!==stable(commonTags))result.tags=q.tags;
         if(stable(aiFields(q))!==stable(commonAi))result.ai=aiFields(q);
+        if(Array.isArray(q.extra?.learningSources))result.learningSources=q.extra.learningSources as CompactQuestion['learningSources'];
         for(const key of ['chapterIds','syllabusNodeIds','knowledgePointIds'] as const)if(q[key].length)result[key]=q[key];
         if(q.duplicateOf)result.duplicateOf=q.duplicateOf;
         if(stable({...q.scoringRule,points:1})!==stable(newQuestion().scoringRule))result.scoringRule=q.scoringRule;
@@ -67,7 +69,7 @@ export function decodeCompactFile(raw:unknown,bank:Omit<QuestionBank,'questions'
             chapterIds:q.chapterIds??[],syllabusNodeIds:q.syllabusNodeIds??[],knowledgePointIds:q.knowledgePointIds??[],tags:q.tags??file.tags??[],
             difficulty:q.difficulty??2,reviewStatus:q.reviewStatus??'approved',version:q.version??1,duplicateOf:q.duplicateOf,
             source:{...source,questionNo:q.no,page:q.page},generationMethod:source.type==='ai_generated'?'ai':source.type==='real_exam'?'import':'manual',
-            extra:ai.length?{examflowImport:{answerOrigin:ai.includes('answer')?'ai':'source',supplementedFields:ai}}:undefined});
+            extra:ai.length||q.learningSources?.length?{...ai.length?{examflowImport:{answerOrigin:ai.includes('answer')?'ai':'source',supplementedFields:ai}}:{},...q.learningSources?.length?{learningSources:q.learningSources}:{}}:undefined});
     });
 }
 export function compactBankDocuments(bank:QuestionBank,subject:{name:string;questionTypes:Question['type'][]}){

@@ -76,8 +76,8 @@ export class ExamService {
         }
     }
     async abandon(attempt:Attempt):Promise<void>{await this.flush();await this.repo.saveAttempt({...attempt,status:'abandoned',updatedAt:now()});if(this.current?.id===attempt.id)this.current=undefined;this.changed();}
-    async adjust(attempt:Attempt,questionId:string,points:number,reason:string):Promise<void>{
-        const paper=this.repo.papers.find(p=>p.id===attempt.paperId)!;const result=adjustScore(paper,attempt,questionId,points,reason);await this.repo.saveAttempt(result);if(this.current?.id===attempt.id)this.current=result;
+    async adjust(attempt:Attempt,questionId:string,points:number,reason:string,dimensions?:{rubricItemId:string;points:number}[]):Promise<void>{
+        const paper=this.repo.papers.find(p=>p.id===attempt.paperId)!;const result=adjustScore(paper,attempt,questionId,points,reason,dimensions);await this.repo.saveAttempt(result);if(this.current?.id===attempt.id)this.current=result;
         let progress:typeof this.repo.state.progress={};const applied:string[]=[];
         for(const a of this.repo.attempts.filter(a=>a.status==='graded').sort((a,b)=>a.submittedAt!.localeCompare(b.submittedAt!))){const p=this.repo.papers.find(p=>p.id===a.paperId);if(p){progress=updateProgress(p,a,progress,this.repo.knowledge,this.repo.attempts,this.repo.papers);applied.push(a.id);}}
         await this.repo.mutateState(state=>({...state,progress:{...state.progress,...progress},appliedAttemptIds:applied}));this.changed();

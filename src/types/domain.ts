@@ -119,6 +119,7 @@ export interface RubricItem {
   description: string;
   points: number;
   requiredPoints?: string[];
+  knowledgePointIds?: Id[];
 }
 
 export interface FillBlankPolicy {
@@ -197,6 +198,10 @@ export interface PaperConfig {
   aiSupplement?: boolean;
   aiQuestionCount?: number;
   instruction?: string;
+  includeFocusKnowledge?: boolean;
+  focusQuestionCount?: number;
+  focusKnowledgePointIds?: Id[];
+  referenceNotePaths?: string[];
 }
 
 export interface PaperItem {
@@ -271,6 +276,7 @@ export interface QuestionScore {
   matchedPoints?: string[];
   missingPoints?: string[];
   manualAdjusted?: boolean;
+  dimensionScores?: {rubricItemId: Id; points: number}[];
 }
 
 export interface AttemptScore {
@@ -385,6 +391,7 @@ export interface WrongQuestionEntry {
 }
 
 export interface LLMProviderSettings {
+  supportsImages?: boolean;
   provider: 'openai_compatible';
   baseUrl: string;
   model: string;
@@ -403,6 +410,7 @@ export interface LLMProviderSettings {
 export interface ExamFlowSettings {
   schemaVersion: number;
   dataFolder: string;
+  knowledgeFolder: string;
   activeExamId?: Id;
   ui: {
     pageSize: number;
@@ -416,6 +424,7 @@ export interface ExamFlowSettings {
     aiEnabled: boolean;
     consentAcknowledgedAt?: IsoDateTime;
     allowedMaterialPaths: string[];
+    learningGrants: string[];
   };
   llm: LLMProviderSettings;
   backup: {
@@ -465,7 +474,7 @@ export type ChatRole = 'system' | 'user' | 'assistant';
 
 export interface ChatMessage {
   role: ChatRole;
-  content: string;
+  content: string | ({type:'text';text:string}|{type:'image_url';image_url:{url:string}})[];
 }
 
 export interface ChatRequest {

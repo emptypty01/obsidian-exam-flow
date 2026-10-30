@@ -8,9 +8,11 @@ import {validateExam} from './config';
 import {mastery} from '../domain/review';
 import {bankSchema,knowledgeSchema,paperSchema,attemptSchema,learningSchema} from './schemas';
 import {CompactBankStore,decodeCompactFile} from './compact-banks';
+import type {LoopState} from '../learning/model';
 
 export interface LearningState {schemaVersion:1;progress:Record<string,KnowledgePointProgress>;wrong:Record<string,WrongQuestionStatus>;appliedAttemptIds:string[]}
 export class Repository {
+    loopData?:LoopState;
     private mutation:Promise<void>=Promise.resolve();
     private stateMutation:Promise<void>=Promise.resolve();
     private attemptMutations=new Map<string,Promise<void>>();

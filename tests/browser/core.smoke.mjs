@@ -13,7 +13,7 @@ page.on('pageerror',error=>errors.push(error.message));
 const nav=name=>page.locator('nav').getByRole('button',{name,exact:true});
 const confirm=()=>page.locator('.modal').getByRole('button',{name:'确认',exact:true}).click();
 const cancel=()=>page.locator('.modal').getByRole('button',{name:'取消',exact:true}).click();
-const generate=async(ai=false)=>{await page.getByRole('button',{name:'生成并预览',exact:true}).click();if(ai){await expect(page.locator('.modal h2')).toHaveText('采用 AI 题目');await confirm();}await expect(page.locator('.modal h2')).toHaveText('试卷已保存');await cancel();};
+const generate=async(ai=false)=>{await page.getByRole('button',{name:'生成并预览',exact:true}).click();if(ai){await expect(page.locator('.modal h2')).toHaveText('采用 AI 题目并入库');await confirm();}await expect(page.locator('.modal h2')).toHaveText('试卷已保存');await cancel();};
 try{
     await page.goto(`http://127.0.0.1:${server.address().port}`);await expect(page.locator('.ef-bank-question')).toHaveCount(6);
     await expect(page.locator('nav button')).toHaveText(['首页','题库','组卷','考试','错题','试卷历史']);

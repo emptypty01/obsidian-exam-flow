@@ -22,7 +22,8 @@ export function buildCorePaper(config:PaperConfig,exam:ExamConfig,questions:Ques
     if(generated.length!==req.aiCount||new Set(generated.map(q=>q.id)).size!==generated.length||generated.some(q=>q.examId!==exam.id||q.subjectId!==req.subject.id||q.type!==req.type||q.source.type!=='ai_generated'||q.reviewStatus!=='approved'))throw new Error('AI 题量、题型、来源或审核状态与配置不一致');
     const base={...config,mode:'syllabus_mock' as const,seed,questionCounts:{[req.type]:req.count-req.aiCount},excludeRecentPapers:0};
     const real=req.count>req.aiCount?generatePaper(base,req.real).paper!.items.map(i=>i.snapshot):[];
-    const paper=generatePaper({...base,questionCounts:{[req.type]:req.count}},[...real,...generated]).paper;
+    // The real subset has already satisfied its batch constraints; AI questions have no exam year.
+    const paper=generatePaper({...base,examYears:[],examSessions:[],questionCounts:{[req.type]:req.count}},[...real,...generated]).paper;
     if(!paper)throw new Error('组卷配额未满足');
     const names={real:'真题',ai:'AI出题',mixed:'真题+AI'};
     paper.mode=config.mode;paper.config=clone(config);paper.title=`${req.subject.name} · ${names[config.mode as keyof typeof names]} · ${new Date().toLocaleString()}`;
