@@ -54,3 +54,48 @@
 .ef-image a:focus-visible { outline: 2px solid var(--interactive-accent); outline-offset: 3px; }
 .ef-image-missing { display: block; padding: 8px; color: var(--text-error); border: 1px solid var(--background-modifier-border); }
 .ef-content-preview { margin: 8px 0; }
+
+.ef-review-filters { grid-template-columns: repeat(auto-fit,minmax(min(200px,100%),1fr)); align-items: end; }
+.ef-review-filters .ef-field, .ef-generate-grid .ef-field { margin: 0; }
+.ef-toolbar { margin: 16px 0 8px; }
+.ef-root .ef-review-row { padding: 14px 0; }
+.ef-list-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ef-list-heading > div:first-child { flex: 1; min-width: 0; }
+.ef-list-heading > .ef-actions { flex-shrink: 0; }
+.ef-list-heading h3 { font-size: 17px; }
+.ef-list-title { margin: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-weight: 600; }
+.ef-meta { color: var(--text-muted); font-size: 14px; margin: 4px 0; overflow-wrap: anywhere; }
+.ef-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 16px 0; }
+.ef-pagination .ef-field { flex-direction: row; align-items: center; margin: 0; gap: 8px; }
+.ef-pagination .ef-field > span { white-space: nowrap; }
+.ef-root .ef-pagination input { width: 72px; }
+.ef-root .ef-pagination select { width: 90px; }
+.ef-pagination > span { margin-right: auto; font-size: 14px; color: var(--text-muted); }
+.ef-root details { min-width: 0; }
+.ef-root summary { min-height: 44px; padding: 8px 0; cursor: pointer; overflow-wrap: anywhere; }
+.ef-root summary:focus-visible { outline: 3px solid var(--interactive-accent); }
+.ef-expanded { margin-top: 12px; padding: 16px; border: 1px solid var(--background-modifier-border); border-radius: 6px; }
+.ef-question-detail { padding: 12px 0; }
+.ef-question-detail > .ef-rich-content { display: block; margin: 8px 0; }
+.ef-question-detail h4, .ef-analysis-result h5 { margin: 16px 0 6px; }
+.ef-answer-option { display: flex; align-items: baseline; gap: 8px; margin: 6px 0; }
+.ef-answer-option .ef-rich-content { min-width: 0; }
+.ef-analysis-result { border-top: 1px solid var(--background-modifier-border); padding: 12px 0; }
+.ef-analysis-point { padding: 8px 0 16px; border-bottom: 1px solid var(--background-modifier-border); margin-bottom: 12px; }
+.ef-analysis-point p { margin: 6px 0; }
+.ef-analysis-point .ef-option { padding-left: 0; }
+.ef-attempt-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; }
+.ef-recovery { padding: 12px; margin: 12px 0; border: 1px solid var(--background-modifier-border); border-radius: 6px; }
+.ef-generate { max-width: 880px; }
+.ef-generate-grid { grid-template-columns: repeat(auto-fit,minmax(min(230px,100%),1fr)); gap: 16px; align-items: start; }
+.ef-count-field .ef-option { padding: 0; min-height: 44px; }
+.ef-learning-options { border-block: 1px solid var(--background-modifier-border); padding: 8px 0; margin: 16px 0; }
+.ef-generate > .ef-actions { padding: 12px 0; }
+@media (max-width: 600px) {
+    .ef-list-heading { flex-direction: column; align-items: stretch; gap: 6px; }
+    .ef-list-heading > .ef-actions { justify-content: flex-end; }
+    .ef-expanded { padding: 10px; }
+    .ef-pagination > span { width: 100%; }
+    .ef-pagination { gap: 8px; }
+    .ef-root .ef-pagination button { padding: 8px 10px; }
+}

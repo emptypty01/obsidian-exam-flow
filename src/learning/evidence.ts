@@ -9,7 +9,15 @@ export function analysisInput(repo:Repository,attemptId:string,questionId:string
     return {attemptId:a.id,question:q,answer:a.answers[q.id]?.answer??null,score:s,confirmed:confirmedScore(a,q,s),submittedAt:a.submittedAt};
 }
 export const inputHash=(input:AnalysisInput)=>hash(canonicalJson(input));
-export function taskStale(repo:Repository,task:AnalysisTask){const input=analysisInput(repo,task.attemptId,task.questionId);return !input||inputHash(input)!==task.inputHash;}
+export function wrongHistory(repo:Repository,examId:string,questionId:string):AnalysisInput[]{
+    return repo.attempts.filter(a=>a.examId===examId).map(a=>analysisInput(repo,a.id,questionId)).filter((v):v is AnalysisInput=>!!v&&v.confirmed&&v.score.correct!==true)
+        .sort((a,b)=>a.submittedAt.localeCompare(b.submittedAt)||a.attemptId.localeCompare(b.attemptId));
+}
+export const historyHash=(inputs:AnalysisInput[])=>hash(canonicalJson(inputs));
+export function savedIndices(task:AnalysisTask){return task.savedPointIndices??(task.status==='completed'?task.result?.points.flatMap((p,i)=>p.existingId&&task.pointIds.includes(p.existingId)?[i]:[])??[]:[]);}
+export function adoptedPointIds(task:AnalysisTask){return task.savedPointIndices===undefined?task.pointIds:savedIndices(task).flatMap(i=>task.result?.points[i]?.existingId?[task.result.points[i]!.existingId!]:[]);}
+export function taskStale(repo:Repository,task:AnalysisTask){const input=analysisInput(repo,task.attemptId,task.questionId);return !input||inputHash(input)!==task.inputHash
+    ||(task.historyHash!==undefined&&historyHash(wrongHistory(repo,task.examId,task.questionId))!==task.historyHash);}
 function bindingValid(repo:Repository,task:AnalysisTask){const input=analysisInput(repo,task.attemptId,task.questionId);return !!input&&canonicalJson(input.question)===canonicalJson(task.input.question);}
 export interface Evidence {attemptId:string;questionId:string;subjectId:string;at:string;ratio:number;confirmed:boolean}
 export interface PointStats {point:PointRecord;outcomes:Evidence[];mastered:boolean;wrongCount:number;repeatedWrong:number;latestAt:string;subjects:Record<string,{count:number;wrong:number}>;priority:number}
@@ -17,14 +25,14 @@ export function pointStatistics(store:Pick<LoopStore,'repo'|'state'>):PointStats
     const repo=store.repo;
     return store.state.points.filter(p=>!p.detached).map(point=>{
         const outcomes:Evidence[]=[],whole:Evidence[]=[];
-        const linked=new Set(store.state.tasks.filter(t=>t.status==='completed'&&bindingValid(repo,t)&&t.pointIds.includes(point.id)).map(t=>t.questionId));
+        const linked=new Set(store.state.tasks.filter(t=>t.status==='completed'&&bindingValid(repo,t)&&adoptedPointIds(t).includes(point.id)).map(t=>t.questionId));
         for(const a of repo.attempts){
             if(a.examId!==point.examId||!a.score||!a.submittedAt||!['graded','submitted'].includes(a.status))continue;
             const paper=repo.papers.find(p=>p.id===a.paperId);if(!paper)continue;
             for(const item of paper.items){
                 const q=item.snapshot,s=a.score.perQuestion.find(s=>s.questionId===q.id);if(!s||(!q.knowledgePointIds.includes(point.id)&&!linked.has(q.id)))continue;
                 whole.push({attemptId:a.id,questionId:q.id,subjectId:q.subjectId,at:a.submittedAt,ratio:s.earnedPoints/s.points,confirmed:confirmedScore(a,q,s)});
-                const ids=new Set([...q.knowledgePointIds,...store.state.tasks.filter(t=>t.status==='completed'&&bindingValid(repo,t)&&t.questionId===q.id).flatMap(t=>t.pointIds)]);
+                const ids=new Set([...q.knowledgePointIds,...store.state.tasks.filter(t=>t.status==='completed'&&bindingValid(repo,t)&&t.questionId===q.id).flatMap(adoptedPointIds)]);
                 let ratio:number|undefined;
                 if(ids.size===1)ratio=s.earnedPoints/s.points;
                 else if(q.answer.kind==='subjective'&&s.dimensionScores?.length){

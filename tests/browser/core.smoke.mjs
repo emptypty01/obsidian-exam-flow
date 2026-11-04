@@ -37,7 +37,7 @@ try{
     let sources=await page.evaluate(()=>window.testPlugin.repo.papers.at(-1).items.map(i=>i.snapshot.source.type));if(sources.some(s=>s!=='ai_generated'))throw new Error('纯 AI 试卷混入真题');
     await page.getByLabel('组卷类型').selectOption('mixed');await page.getByLabel('其中 AI 题目数量').fill('1');await generate(true);
     sources=await page.evaluate(()=>window.testPlugin.repo.papers.at(-1).items.map(i=>i.snapshot.source.type));if(sources.filter(s=>s==='real_exam').length!==1||sources.filter(s=>s==='ai_generated').length!==1)throw new Error('混合试卷配额不符');
-    await page.getByLabel('组卷类型').selectOption('ai');await page.getByLabel('科目',{exact:true}).selectOption('subj_case');await page.getByLabel('题目数量',{exact:true}).fill('1');await expect(page.getByText('本次题型：简答。',{exact:false})).toBeVisible();await generate(true);
+    await page.getByLabel('组卷类型').selectOption('ai');await page.getByLabel('科目',{exact:true}).selectOption('subj_case');await page.getByLabel('题目数量',{exact:true}).fill('1');await expect(page.getByText('简答',{exact:true})).toBeVisible();await generate(true);
     if(await page.evaluate(()=>window.testPlugin.repo.papers.at(-1).items[0].snapshot.type)!=='short_answer')throw new Error('案例未按简答生成');
     await page.getByLabel('科目',{exact:true}).selectOption('subj_essay');await generate(true);
     if(await page.evaluate(()=>window.testPlugin.repo.papers.at(-1).items[0].snapshot.type)!=='essay')throw new Error('论文类型错误');checks.push('纯 AI、真题+AI 配额及综合/案例/论文科目默认题型');

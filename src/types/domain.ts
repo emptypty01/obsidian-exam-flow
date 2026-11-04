@@ -184,6 +184,7 @@ export interface PaperConfig {
   syllabusNodeIds?: Id[];
   knowledgePointIds?: Id[];
   questionCounts: Partial<Record<QuestionType, number>>;
+  allQuestions?: boolean;
   difficultyCounts?: Partial<Record<Difficulty, number>>;
   sourceTypes?: SourceType[];
   sourceNatures?: SourceNature[];

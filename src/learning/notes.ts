@@ -3,7 +3,7 @@ import {safePath} from '../data/storage';
 import type {LoopStore} from './store';
 import type {PointRecord,AnalysisTask} from './model';
 import {reasons} from './model';
-import {pointStatistics,taskStale} from './evidence';
+import {pointStatistics,taskStale,adoptedPointIds,savedIndices} from './evidence';
 
 export const AI_START='<!-- examflow:ai:start -->',AI_END='<!-- examflow:ai:end -->';
 export interface StudyNote {path:string;text:string;version:string;pointId?:string;examId?:string;subjectIds:string[]}
@@ -56,10 +56,11 @@ export type ResolveNoteConflict=(path:string,before:string,after:string)=>Promis
 export class KnowledgeNotes {
     constructor(public store:LoopStore,public folder:()=>string,private resolve:ResolveNoteConflict=async()=>false){}
     private body(point:PointRecord,task:AnalysisTask):string{
-        const tasks=this.store.state.tasks.filter(t=>(t.status==='completed'||t.id===task.id)&&t.pointIds.includes(point.id)&&!taskStale(this.store.repo,t)&&t.result);
+        const tasks=this.store.state.tasks.filter(t=>(t.id===task.id?t.pointIds:adoptedPointIds(t)).includes(point.id)&&(t.status==='completed'||t.id===task.id)&&!taskStale(this.store.repo,t)&&t.result);
         const sections=tasks.map(t=>{const value=t.result!.points.find(p=>p.existingId===point.id||hash(`${t.examId}\n${p.name}\n${p.meaning}`)===point.id.slice(3));return value?{task:t,value}:undefined;}).filter((v):v is NonNullable<typeof v>=>!!v);
         const latest=sections.at(-1)?.value??task.result!.points.find(p=>p.existingId===point.id)??task.result!.points[0]!;
-        const stats=pointStatistics({repo:this.store.repo,state:{...this.store.state,tasks:this.store.state.tasks.map(t=>t.id===task.id?{...t,status:'completed' as const}:t)}}).find(s=>s.point.id===point.id);
+        const stats=pointStatistics({repo:this.store.repo,state:{...this.store.state,tasks:this.store.state.tasks.map(t=>t.id===task.id?{...t,status:'completed' as const,
+            savedPointIndices:[...new Set([...savedIndices(t),...t.result!.points.flatMap((p,i)=>p.existingId===point.id?[i]:[])])]}:t)}}).find(s=>s.point.id===point.id);
         return [
             '## 重点解释',latest.explanation,'## 需要重点掌握',latest.advice,
             '## 错题与错因依据',...sections.map(({task:t,value:p})=>`### ${t.input.submittedAt} · ${this.store.repo.exams.find(e=>e.id===t.examId)?.subjects.find(s=>s.id===t.subjectId)?.name??t.subjectId}\n- 题目：${t.questionId}\n- 答卷：[回看答卷](obsidian://examflow?attempt=${encodeURIComponent(t.attemptId)}&question=${encodeURIComponent(t.questionId)})\n- 题干：${t.input.question.stem}\n- 评分：${t.input.score.earnedPoints}/${t.input.score.points}${t.input.confirmed?'（已确认）':'（未确认，仅供建议）'}\n- 错因：${reasons[p.reason]}${p.uncertain?'（待验证）':''}\n- 作答依据：${p.evidence||'不足，待验证'}\n\n${p.advice}`),
@@ -98,7 +99,7 @@ export class KnowledgeNotes {
         // Preserve the stable note and all user sections even when undoing its creation.
         const before=revision.before??revision.after.replace(`${AI_START}\n${aiSection(revision.after)!.body}\n${AI_END}`,`${AI_START}\n本次 AI 更新已撤销。\n${AI_END}`);
         await storage.writeText(revision.path,before,current);
-        await this.store.mutate(s=>{s.revisions.find(r=>r.id===revisionId)!.undone=true;const point=s.points.find(p=>p.id===revision.pointId);if(point)point.aiHash=hash(aiSection(before)?.body??'');const task=s.tasks.find(t=>t.id===revision.taskId);if(task){task.pointIds=task.pointIds.filter(id=>id!==revision.pointId);if(!task.pointIds.length)task.status='undone';}});
+        await this.store.mutate(s=>{s.revisions.find(r=>r.id===revisionId)!.undone=true;const point=s.points.find(p=>p.id===revision.pointId);if(point)point.aiHash=hash(aiSection(before)?.body??'');const task=s.tasks.find(t=>t.id===revision.taskId);if(task){task.savedPointIndices=savedIndices(task).filter(i=>task.result?.points[i]?.existingId!==revision.pointId);task.pointIds=task.pointIds.filter(id=>id!==revision.pointId);if(!task.savedPointIndices.length)task.status='undone';}});
     }
     async repair(pointId:string,action:'restore'|'detach'){
         const point=this.store.state.points.find(p=>p.id===pointId);if(!point)throw new Error('知识点不存在');

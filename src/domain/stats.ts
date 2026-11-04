@@ -11,6 +11,7 @@ export function wrongQuestions(attempts: Attempt[], papers: Paper[], statuses: R
             if(!item||(item.snapshot.answer.kind==='subjective'&&!s.manualAdjusted))continue;
             const entry = result.get(s.questionId) ?? {questionId:s.questionId,question:item?.snapshot,wrongCount:0,lastWrongAt:'',lastResult:'unanswered' as const,attemptIds:[],errorReasons:[],mastered:statuses[s.questionId]?.mastered??false};
             entry.lastResult = s.correct === true ? 'correct' : answered(attempt.answers[s.questionId]?.answer) ? 'wrong' : 'unanswered';
+            entry.question=item.snapshot;
             if (s.correct !== true) { entry.wrongCount++; entry.lastWrongAt=attempt.submittedAt!; entry.attemptIds.push(attempt.id); }
             entry.errorReasons = [...new Set([...entry.errorReasons,...attempt.answers[s.questionId]?.errorReasons??[],...statuses[s.questionId]?.errorReasons??[]])];
             result.set(s.questionId,entry);

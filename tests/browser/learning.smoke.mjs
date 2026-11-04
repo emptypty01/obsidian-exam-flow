@@ -17,10 +17,11 @@ const idle=()=>expect(page.locator('.ef-root')).toHaveAttribute('aria-busy','fal
 try{
     await page.goto(`http://127.0.0.1:${server.address().port}`);await page.waitForFunction(()=>window.testPlugin);
     await page.getByRole('button',{name:'AI 一键分析错题',exact:true}).click();await expect(page.locator('.modal h2')).toHaveText('学习闭环数据发送授权');await confirm();
-    await expect(page.getByRole('heading',{name:'数据库隔离级别',exact:true})).toBeVisible();await idle();
+    await idle();await page.getByRole('button',{name:'查看详情',exact:true}).click();
+    const analysis=page.getByRole('region',{name:'AI 分析结果'});await expect(analysis).toBeVisible();await analysis.getByRole('checkbox').check();await analysis.getByRole('button',{name:'保存到易错知识点',exact:true}).click();await idle();
     await page.getByRole('button',{name:'打开知识点笔记',exact:true}).click();await expect.poll(()=>page.evaluate(()=>window.openedKnowledgeNote)).toContain('20@领域/2005@SeniorArchitect/易错知识点/');
     await page.getByRole('button',{name:'AI 一键分析错题',exact:true}).click();await idle();expect(await page.evaluate(()=>window.providerRequests.length)).toBe(1);
-    checks.push('一键分析、首次范围授权、自动生成领域目录笔记、增量跳过与笔记跳转');
+    checks.push('一键分析、首次范围授权、手动保存领域目录笔记、增量跳过与笔记跳转');
     await page.evaluate(async()=>{const p=window.testPlugin,path=p.learning.state.points[0].path;await p.repo.storage.adapter.write(path,(await p.repo.storage.adapter.read(path))+'最新人工补充：注意事务快照边界。');});
     await nav('组卷');await expect(page.getByLabel('包含易错重点知识点')).toHaveCount(0);await page.getByLabel('组卷类型').selectOption('ai');await page.getByLabel('题目数量',{exact:true}).fill('2');await expect(page.getByLabel('包含易错重点知识点')).not.toBeChecked();await page.getByLabel('包含易错重点知识点').check();
     await expect(page.getByLabel(/重点题数量/)).toHaveValue('1');await page.getByRole('button',{name:'生成并预览',exact:true}).click();await expect(page.locator('.modal h2')).toHaveText('学习闭环数据发送授权');await confirm();await expect(page.locator('.modal h2')).toHaveText('采用 AI 题目并入库');

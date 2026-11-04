@@ -16,6 +16,7 @@ export interface AnalysisTask {
     id:string;examId:string;subjectId:string;questionId:string;attemptId:string;inputHash:string;
     input:AnalysisInput;createdAt:string;status:'pending'|'generated'|'completed'|'failed'|'undone';
     result?:AnalysisResult;pointIds:string[];error?:string;
+    history?:AnalysisInput[];historyHash?:string;savedPointIndices?:number[];
 }
 export interface PointRecord {id:string;name:string;meaning:string;examId:string;subjectIds:string[];path:string;aiHash?:string;detached?:boolean}
 export interface NoteRevision {id:string;pointId:string;path:string;before:string|null;after:string;createdAt:string;taskId:string;undone?:boolean}
@@ -26,7 +27,9 @@ const str=z.string(),point=z.object({id:str.regex(/^kp_[\w-]+$/),name:str,meanin
 // Historical input is retained for auditing; each live input is built from validated repository entities.
 export const loopSchema=z.object({schemaVersion:z.literal(1),points:z.array(point),tasks:z.array(z.object({id:str,examId:str,subjectId:str,questionId:str,attemptId:str,inputHash:str,
     input:z.object({attemptId:str,question:questionSchema,answer:userAnswerSchema.nullable(),score:questionScoreSchema,confirmed:z.boolean(),submittedAt:str}),
-    createdAt:str,status:z.enum(['pending','generated','completed','failed','undone']),result:analysisSchema.optional(),pointIds:z.array(str),error:str.optional()})),
+    createdAt:str,status:z.enum(['pending','generated','completed','failed','undone']),result:analysisSchema.optional(),pointIds:z.array(str),error:str.optional(),
+    history:z.array(z.object({attemptId:str,question:questionSchema,answer:userAnswerSchema.nullable(),score:questionScoreSchema,confirmed:z.boolean(),submittedAt:str})).optional(),
+    historyHash:str.optional(),savedPointIndices:z.array(z.number().int().nonnegative()).optional()})),
     revisions:z.array(z.object({id:str,pointId:str,path:str,before:str.nullable(),after:str,createdAt:str,taskId:str,undone:z.boolean().optional()})),
     commits:z.array(z.object({id:str,key:str,config:paperSchema.shape.config,questions:z.array(questionSchema),paper:paperSchema.optional(),status:z.enum(['generating','draft','saving','completed']),createdAt:str,error:str.optional()}))});
 export function confirmedScore(attempt:Attempt,q:Question,score:QuestionScore){return q.answer.kind!=='subjective'||score.manualAdjusted===true;}

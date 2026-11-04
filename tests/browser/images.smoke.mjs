@@ -26,6 +26,6 @@ try{
  if(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth))throw new Error('移动端图片溢出');
  await page.evaluate(async()=>{const p=window.testPlugin;await p.service.finish();p.route='report';p.notify();});
  await expect(page.locator('article img')).toHaveCount(2);await expect(page.getByText('图片无法显示：91@附件/missing.png',{exact:true})).toBeVisible();
- await page.locator('nav').getByRole('button',{name:'错题',exact:true}).click();await expect(page.locator('article img')).toHaveCount(1);
+ await page.locator('nav').getByRole('button',{name:'错题',exact:true}).click();await page.getByRole('button',{name:'查看详情',exact:true}).click();await expect(page.locator('article img')).toHaveCount(2);
  if(errors.length)throw new Error(errors.join('\n'));await writeFile(output+'/report.json',JSON.stringify({passed:true,checks:['题库图片','编辑预览','答题题干和选项','报告和缺图提示','打开原图','移动端不溢出','错题图像']},null,2));
 }finally{await browser.close();await new Promise(r=>server.close(r));}

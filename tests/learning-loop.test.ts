@@ -4,7 +4,7 @@ import {Storage} from '../src/data/storage';
 import {memoryAdapter} from './fixtures/memory';
 import {LoopStore} from '../src/learning/store';
 import {KnowledgeNotes,AI_START,AI_END,readStudyNotes,aiSection} from '../src/learning/notes';
-import {WrongAnalysis} from '../src/learning/analysis';
+import {WrongAnalysis,type AnalysisScope} from '../src/learning/analysis';
 import {LearningGeneration} from '../src/learning/generation';
 import {pointStatistics,taskStale} from '../src/learning/evidence';
 import {newQuestion} from '../src/seed';
@@ -18,6 +18,15 @@ import {writeBackup,parseBundle,restoreBundle} from '../src/data/backup';
 import {CompatibleProvider} from '../src/ai/provider';
 import {suggestGrade} from '../src/ai/tasks';
 
+// Existing note-management cases explicitly adopt generated points under the new two-step contract.
+async function analyzeAndSave(analysis:WrongAnalysis,scope:AnalysisScope){
+    const report=await analysis.run(scope);
+    for(const task of analysis.store.state.tasks.filter(t=>t.status==='generated'&&t.result&&!taskStale(analysis.store.repo,t))){
+        try{await analysis.save(task.id,task.result!.points.map((_,i)=>i));}
+        catch{report.completed--;report.failed++;}
+    }
+    return report;
+}
 const folder='领域/易错知识点';
 async function setup(){const adapter=memoryAdapter(),repo=new Repository(new Storage(adapter,'loop-test'),'ExamFlow');await repo.load();await repo.migrateBanks();const store=new LoopStore(repo);await store.load();return {adapter,repo,store};}
 const config=(repo:Repository,subject='subj_comprehensive',type='single_choice'):PaperConfig=>({examId:repo.exams[0]!.id,subjectIds:[subject],mode:'real',questionCounts:{[type]:1},durationMinutes:30,excludeRecentPapers:0,allowRepeatWithinPaper:false,seed:1});
@@ -44,44 +53,44 @@ test('旧设置补齐目录与授权；拒绝 vault 外路径',()=>{
     expect(()=>parseSettings({...defaults,knowledgeFolder:'../private'})).toThrow();
 });
 
-test('分析完成自动生成笔记，重跑不重复调用，重启可读取任务与稳定标识',async()=>{
+test('分析后显式保存笔记，重跑不重复调用，重启可读取任务与稳定标识',async()=>{
     const {repo,store}=await setup(),q=question(repo);await attempt(repo,q);
     const mock=mockProvider(()=>analysisResult()),notes=new KnowledgeNotes(store,()=>folder),analysis=new WrongAnalysis(store,notes,()=>mock.provider,async()=>true,()=>false,async()=>{throw new Error('不应读取图片');});
-    expect(await analysis.run({examId:q.examId})).toEqual({completed:1,skipped:0,failed:0});
+    expect(await analyzeAndSave(analysis,{examId:q.examId})).toEqual({completed:1,skipped:0,failed:0});
     const point=store.state.points[0]!,text=await repo.storage.readText(point.path);expect(text).toContain('## 人工补充');expect(text).toContain('B');expect(text).toContain('有效作答 1 次');expect(text).toContain('obsidian://examflow?attempt=');
-    expect(await analysis.run({examId:q.examId})).toEqual({completed:0,skipped:1,failed:0});expect(mock.requests).toHaveLength(1);
+    expect(await analyzeAndSave(analysis,{examId:q.examId})).toEqual({completed:0,skipped:1,failed:0});expect(mock.requests).toHaveLength(1);
     const loaded=new LoopStore(repo);await loaded.load();expect(loaded.state.tasks[0]!.status).toBe('completed');expect(loaded.state.points[0]!.id).toBe(point.id);
 });
 
 test('分析证据必须来自作答；拒绝模型伪造其他考试的知识点',async()=>{
     const {repo,store}=await setup(),q=question(repo);await attempt(repo,q);let result=analysisResult();result.points[0]!.evidence='并不存在的作答';
     const mock=mockProvider(()=>result),analysis=new WrongAnalysis(store,new KnowledgeNotes(store,()=>folder),()=>mock.provider,async()=>true,()=>true,async()=> '');
-    expect((await analysis.run({examId:q.examId})).failed).toBe(1);expect(store.state.points).toHaveLength(0);
-    result=analysisResult('kp_outside');expect((await analysis.run({examId:q.examId})).failed).toBe(1);expect(store.state.tasks[0]!.error).toContain('授权考试范围');
+    expect((await analyzeAndSave(analysis,{examId:q.examId})).failed).toBe(1);expect(store.state.points).toHaveLength(0);
+    result=analysisResult('kp_outside');expect((await analyzeAndSave(analysis,{examId:q.examId})).failed).toBe(1);expect(store.state.tasks[0]!.error).toContain('授权考试范围');
 });
 
 test('含图题不支持图片时不调用模型；支持后发送真实多模态内容',async()=>{
     const {repo,store}=await setup(),q=question(repo,'分析图中事务 ![[ExamFlow/files/2020下-综合知识/图.png]]');await attempt(repo,q);let supported=false;
     const mock=mockProvider(()=>analysisResult()),analysis=new WrongAnalysis(store,new KnowledgeNotes(store,()=>folder),()=>mock.provider,async()=>true,()=>supported,async()=> 'data:image/png;base64,AA==');
-    expect((await analysis.run({examId:q.examId})).failed).toBe(1);expect(mock.requests).toHaveLength(0);supported=true;
-    expect((await analysis.run({examId:q.examId})).completed).toBe(1);expect(JSON.stringify(mock.requests)).toContain('image_url');
+    expect((await analyzeAndSave(analysis,{examId:q.examId})).failed).toBe(1);expect(mock.requests).toHaveLength(0);supported=true;
+    expect((await analyzeAndSave(analysis,{examId:q.examId})).completed).toBe(1);expect(JSON.stringify(mock.requests)).toContain('image_url');
 });
 
 test('缺失图片不发送仅有文本的分析请求',async()=>{
     const {repo,store}=await setup(),q=question(repo,'题目 ![[missing.png]]');await attempt(repo,q);
     const mock=mockProvider(()=>analysisResult()),analysis=new WrongAnalysis(store,new KnowledgeNotes(store,()=>folder),()=>mock.provider,async()=>true,()=>true,async()=>{throw new Error('图片附件缺失');});
-    expect((await analysis.run({examId:q.examId})).failed).toBe(1);expect(mock.requests).toHaveLength(0);
+    expect((await analyzeAndSave(analysis,{examId:q.examId})).failed).toBe(1);expect(mock.requests).toHaveLength(0);
 });
 
 test('笔记人工区保留，人工修改 AI 区需确认；重试复用已生成结果',async()=>{
     const {repo,store,adapter}=await setup(),q=question(repo);await attempt(repo,q);
-    const mock=mockProvider(()=>analysisResult()),notes=new KnowledgeNotes(store,()=>folder),analysis=new WrongAnalysis(store,notes,()=>mock.provider,async()=>true,()=>false,async()=> '');await analysis.run({examId:q.examId});
+    const mock=mockProvider(()=>analysisResult()),notes=new KnowledgeNotes(store,()=>folder),analysis=new WrongAnalysis(store,notes,()=>mock.provider,async()=>true,()=>false,async()=> '');await analyzeAndSave(analysis,{examId:q.examId});
     const p=store.state.points[0]!;let text=(await repo.storage.readText(p.path))!;await adapter.write(p.path,text+'我的独立补充\n');
-    const a=await attempt(repo,q,'2026-10-21T08:00:00Z');await analysis.run({examId:q.examId,attemptId:a.id});expect(await adapter.read(p.path)).toContain('我的独立补充');
+    const a=await attempt(repo,q,'2026-10-21T08:00:00Z');await analyzeAndSave(analysis,{examId:q.examId,attemptId:a.id});expect(await adapter.read(p.path)).toContain('我的独立补充');
     text=await adapter.read(p.path);await adapter.write(p.path,text.replace('## 重点解释','我手改的解释'));
-    const b=await attempt(repo,q,'2026-10-22T08:00:00Z');expect((await analysis.run({examId:q.examId,attemptId:b.id})).failed).toBe(1);
+    const b=await attempt(repo,q,'2026-10-22T08:00:00Z');expect((await analyzeAndSave(analysis,{examId:q.examId,attemptId:b.id})).failed).toBe(1);
     const calls=mock.requests.length,task=store.state.tasks.at(-1)!;expect(task.result).toBeDefined();
-    const allowed=new WrongAnalysis(store,new KnowledgeNotes(store,()=>folder,async()=>true),()=>mock.provider,async()=>true,()=>false,async()=> '');await allowed.retry(task.id);
+    const allowed=new WrongAnalysis(store,new KnowledgeNotes(store,()=>folder,async()=>true),()=>mock.provider,async()=>true,()=>false,async()=> '');await allowed.save(task.id,task.result!.points.map((_,i)=>i));
     expect(mock.requests).toHaveLength(calls);expect(await adapter.read(p.path)).toContain('我的独立补充');
 });
 
@@ -92,7 +101,7 @@ test('外部并发修改即使 baseline 被重新读取也不能覆盖',async()=
 
 test('撤销遇到后续人工编辑时停止；无后续修改时可撤销',async()=>{
     const {repo,store,adapter}=await setup(),q=question(repo);await attempt(repo,q);const mock=mockProvider(()=>analysisResult()),notes=new KnowledgeNotes(store,()=>folder);
-    await new WrongAnalysis(store,notes,()=>mock.provider,async()=>true,()=>false,async()=> '').run({examId:q.examId});
+    await analyzeAndSave(new WrongAnalysis(store,notes,()=>mock.provider,async()=>true,()=>false,async()=> ''),{examId:q.examId});
     const r=store.state.revisions[0]!;await adapter.write(r.path,r.after+'后续编辑');await expect(notes.undo(r.id)).rejects.toThrow('后续修改');
     await adapter.write(r.path,r.after);await notes.undo(r.id);expect(await adapter.read(r.path)).toContain('已撤销');expect(store.state.tasks[0]!.status).toBe('undone');
 });
@@ -105,9 +114,9 @@ test('递归读取手写笔记不跟随目录外链接，修改后读取最新�
 
 test('移动后通过稳定身份更新路径；删除不自动重建，可显式恢复',async()=>{
     const {repo,store,adapter}=await setup(),q=question(repo);await attempt(repo,q);const mock=mockProvider(()=>analysisResult()),notes=new KnowledgeNotes(store,()=>folder);
-    const analysis=new WrongAnalysis(store,notes,()=>mock.provider,async()=>true,()=>false,async()=> '');await analysis.run({examId:q.examId});
+    const analysis=new WrongAnalysis(store,notes,()=>mock.provider,async()=>true,()=>false,async()=> '');await analyzeAndSave(analysis,{examId:q.examId});
     const point=store.state.points[0]!,original=point.path,moved=`${folder}/改名.md`;await adapter.rename(original,moved);await readStudyNotes(store,folder,q.examId,q.subjectId);expect(store.state.points[0]!.path).toBe(moved);
-    await adapter.remove(moved);const a=await attempt(repo,q,'2026-10-21T08:00:00Z');expect((await analysis.run({examId:q.examId,attemptId:a.id})).failed).toBe(1);expect(await adapter.exists(moved)).toBe(false);
+    await adapter.remove(moved);const a=await attempt(repo,q,'2026-10-21T08:00:00Z');expect((await analyzeAndSave(analysis,{examId:q.examId,attemptId:a.id})).failed).toBe(1);expect(await adapter.exists(moved)).toBe(false);
     await notes.repair(point.id,'restore');expect(await adapter.exists(moved)).toBe(true);
 });
 
@@ -134,7 +143,7 @@ test('主观题未确认和多知识点整题评分不制造证据；确认维�
 
 test('改分后旧分析依据标记过期，不自动调用模型',async()=>{
     const {repo,store}=await setup(),q=question(repo),a=await attempt(repo,q),mock=mockProvider(()=>analysisResult());
-    await new WrongAnalysis(store,new KnowledgeNotes(store,()=>folder),()=>mock.provider,async()=>true,()=>false,async()=> '').run({examId:q.examId});
+    await analyzeAndSave(new WrongAnalysis(store,new KnowledgeNotes(store,()=>folder),()=>mock.provider,async()=>true,()=>false,async()=> ''),{examId:q.examId});
     await repo.saveAttempt(adjustScore(repo.papers.find(p=>p.id===a.paperId)!,a,q.id,1,'复核正确'));expect(taskStale(repo,store.state.tasks[0]!)).toBe(true);expect(mock.requests).toHaveLength(1);
 });
 
@@ -192,14 +201,14 @@ test('分批出题中断后仅补剩余题目，已完成重点题不重复生�
 
 test('分析复用既有知识点身份，跨科记录而不重复建同概念笔记',async()=>{
     const {repo,store}=await setup(),legacy=repo.knowledge[0]!,q=question(repo);await attempt(repo,q);
-    const mock=mockProvider(()=>analysisResult(legacy.id)),notes=new KnowledgeNotes(store,()=>folder),analysis=new WrongAnalysis(store,notes,()=>mock.provider,async()=>true,()=>false,async()=> '');await analysis.run({examId:q.examId});
+    const mock=mockProvider(()=>analysisResult(legacy.id)),notes=new KnowledgeNotes(store,()=>folder),analysis=new WrongAnalysis(store,notes,()=>mock.provider,async()=>true,()=>false,async()=> '');await analyzeAndSave(analysis,{examId:q.examId});
     expect(store.state.points[0]!.id).toBe(legacy.id);
     const other={...question(repo,'案例中的隔离保证'),subjectId:'subj_case',type:'short_answer' as const,options:undefined,answer:{kind:'subjective' as const,referenceAnswer:'参考',rubric:[]}};
-    await attempt(repo,other,'2026-10-21T08:00:00Z',{kind:'subjective',text:'B'});await analysis.run({examId:q.examId});expect(store.state.points).toHaveLength(1);expect(store.state.points[0]!.subjectIds).toContain('subj_case');
+    await attempt(repo,other,'2026-10-21T08:00:00Z',{kind:'subjective',text:'B'});await analyzeAndSave(analysis,{examId:q.examId});expect(store.state.points).toHaveLength(1);expect(store.state.points[0]!.subjectIds).toContain('subj_case');
 });
 
 test('备份包含闭环任务和当前人工笔记内容，恢复后可继续追溯',async()=>{
-    const {repo,store,adapter}=await setup(),q=question(repo);await attempt(repo,q);const mock=mockProvider(()=>analysisResult());await new WrongAnalysis(store,new KnowledgeNotes(store,()=>folder),()=>mock.provider,async()=>true,()=>false,async()=> '').run({examId:q.examId});
+    const {repo,store,adapter}=await setup(),q=question(repo);await attempt(repo,q);const mock=mockProvider(()=>analysisResult());await analyzeAndSave(new WrongAnalysis(store,new KnowledgeNotes(store,()=>folder),()=>mock.provider,async()=>true,()=>false,async()=> ''),{examId:q.examId});
     const p=store.state.points[0]!;await adapter.write(p.path,(await adapter.read(p.path))+'当前人工补充');const file=await writeBackup(repo),bundle=parseBundle(JSON.parse(await adapter.read(file)));expect(bundle.knowledgeNotes![0]!.text).toContain('当前人工补充');
     const target=await setup();await restoreBundle(target.repo,bundle,'use_backup');await target.store.load();expect(target.store.state.tasks[0]!.status).toBe('completed');expect(await target.adapter.read(p.path)).toContain('当前人工补充');
 });
@@ -220,10 +229,10 @@ test('临时文件清理失败不重复已提交的状态更新',async()=>{
 
 test('模型对笔记的人工修改能进入后续分析，人工改分后仍能重新归纳',async()=>{
     const {repo,store,adapter}=await setup(),q=question(repo),a=await attempt(repo,q),mock=mockProvider(()=>analysisResult());
-    const analysis=new WrongAnalysis(store,new KnowledgeNotes(store,()=>folder),()=>mock.provider,async()=>true,()=>false,async()=> '');await analysis.run({examId:q.examId});
+    const analysis=new WrongAnalysis(store,new KnowledgeNotes(store,()=>folder),()=>mock.provider,async()=>true,()=>false,async()=> '');await analyzeAndSave(analysis,{examId:q.examId});
     const point=store.state.points[0]!;await adapter.write(point.path,(await adapter.read(point.path))+'人工补充：请关注读取快照。');
     const paper=repo.papers.find(p=>p.id===a.paperId)!;await repo.saveAttempt(adjustScore(paper,a,q.id,1,'修正评分'));
-    expect(pointStatistics(store)[0]!.outcomes[0]!.ratio).toBe(1);await analysis.run({examId:q.examId});expect(mock.requests).toHaveLength(2);expect(JSON.stringify(mock.requests[1])).toContain('人工补充：请关注读取快照');
+    expect(pointStatistics(store)[0]!.outcomes[0]!.ratio).toBe(1);await analyzeAndSave(analysis,{examId:q.examId});expect(mock.requests).toHaveLength(2);expect(JSON.stringify(mock.requests[1])).toContain('人工补充：请关注读取快照');
 });
 
 test('兼容 Provider 保留图片内容和用户 token 配置，主观评分维度可用于人工确认',async()=>{
