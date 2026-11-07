@@ -1,5 +1,6 @@
 import {RichContent} from './rich-content';
 import {useEffect,useRef,useState} from 'preact/hooks';
+import type {ComponentChildren} from 'preact';
 import {Field,Empty,typeNames} from './fields';
 export {typeNames} from './fields';
 import type ExamFlowPlugin from '../main';
@@ -24,17 +25,21 @@ const paperModes={real:'真题',ai:'AI出题',mixed:'真题+AI'};
 const hasAiAnswer=(q:Question)=>q.source.type==='ai_generated'||(q.extra?.examflowImport as {answerOrigin?:string}|undefined)?.answerOrigin==='ai';
 export function AppView({plugin:p}: {plugin:ExamFlowPlugin;revision?:number}){
     const [,tick]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState('');
+    const [immersiveAttemptId,setImmersiveAttemptId]=useState<string|null>(null),current=p.service.current;
+    const immersive=p.route==='exam'&&current?.status==='in_progress'&&current.id===immersiveAttemptId;
+    useEffect(()=>{if(p.route!=='exam'||current?.status!=='in_progress'||current.id!==immersiveAttemptId)setImmersiveAttemptId(null);},[p.route,current?.id,current?.status,immersiveAttemptId]);
     useEffect(()=>{const callback=()=>tick(v=>v+1);p.listeners.add(callback);return()=>{p.listeners.delete(callback);};},[p]);
-    const go=(route:string)=>{if(p.route==='exam')void p.service.flush().catch(p.error);setError('');p.route=route;p.notify();};
+    const go=(route:string)=>{if(p.route==='exam')void p.service.flush().catch(p.error);setImmersiveAttemptId(null);setError('');p.route=route;p.notify();};
     const run=(task:()=>Promise<unknown>)=>{if(busy||p.operationController)return;setBusy(true);setError('');p.operationController=new AbortController();p.aiProgress='';void task().then(()=>p.notify()).catch(e=>setError(p.message(e))).finally(()=>{setBusy(false);p.operationController=undefined;});};
     const props={p,go,run};
-    return <div class="ef-root" aria-busy={busy}>
-        <header class="ef-header"><h1>ExamFlow</h1><span>本地题库与考试</span></header>
-        <nav aria-label="ExamFlow 页面">{Object.entries(routes).map(([route,name])=><button type="button" aria-current={p.route===route?'page':undefined} onClick={()=>go(route)}>{name}</button>)}</nav>
-        {busy&&<div role="status">正在处理… <button onClick={()=>p.operationController?.abort()}>取消 AI 请求</button>{p.aiProgress&&<details><summary>模型输出中</summary><pre>{p.aiProgress}</pre></details>}</div>}{error&&<p class="ef-error" role="alert">{error}</p>}
-        <main><h2>{titles[p.route]}</h2>
+    const feedback=<>{busy&&<div role="status">正在处理… {p.route!=='exam'&&<><button onClick={()=>p.operationController?.abort()}>取消 AI 请求</button>{p.aiProgress&&<details><summary>模型输出中</summary><pre>{p.aiProgress}</pre></details>}</>}</div>}{error&&<p class="ef-error" role="alert">{error}</p>}</>;
+    return <div class={`ef-root${immersive?' ef-immersive':''}`} aria-busy={busy}>
+        {!immersive&&<><header class="ef-header"><h1>ExamFlow</h1><span>本地题库与考试</span></header>
+        <nav aria-label="ExamFlow 页面">{Object.entries(routes).map(([route,name])=><button type="button" aria-current={p.route===route?'page':undefined} onClick={()=>go(route)}>{name}</button>)}</nav></>}
+        {p.route!=='exam'&&feedback}
+        <main>{!immersive&&<h2>{titles[p.route]}</h2>}
             {p.route==='home'&&<Home {...props}/>}{p.route==='bank'&&<Bank {...props}/>}
-            {p.route==='generate'&&<Generate {...props}/>}{p.route==='exam'&&<Exam {...props}/>}{p.route==='report'&&<Report {...props}/>}
+            {p.route==='generate'&&<Generate {...props}/>}{p.route==='exam'&&<Exam {...props} immersive={immersive} feedback={feedback} toggleImmersive={()=>setImmersiveAttemptId(immersive?null:p.service.current?.id??null)}/>}{p.route==='report'&&<Report {...props}/>}
             {p.route==='wrong'&&<Wrong {...props}/>}
             {p.route==='history'&&<History {...props}/>}{p.route==='conflicts'&&<Conflicts {...props}/>}
         </main>
@@ -152,27 +157,44 @@ function Generate({p,go,run}:Props){
         <div class="ef-actions"><button disabled={ordered&&!!orderedError} onClick={()=>run(async()=>{const paper=await p.generateExamPaper(config);if(await confirm(p.app,'试卷已保存',`${paper.title}，${paper.items.length} 题，${paper.totalPoints} 分，${paper.durationMinutes} 分钟。现在开始作答？`)){await p.service.begin(paper);go('exam');}})}>生成并预览</button><button onClick={()=>go('history')}>查看试卷历史</button></div>
     </div>;
 }
-function AnswerInput({p,q,value,onChange}:{p:ExamFlowPlugin;q:Question;value:UserAnswer|null;onChange:(value:UserAnswer)=>void}){
+function AnswerInput({p,q,value,onChange,hidePoints=false}:{p:ExamFlowPlugin;q:Question;value:UserAnswer|null;onChange:(value:UserAnswer)=>void;hidePoints?:boolean}){
     if(q.type==='single_choice'||q.type==='multiple_choice')return <fieldset><legend>作答</legend>{q.options?.map(o=><label class="ef-option"><input type={q.type==='single_choice'?'radio':'checkbox'} name={q.id} checked={q.type==='single_choice'?value?.optionKey===o.key:value?.optionKeys?.includes(o.key)??false} onChange={e=>onChange(q.type==='single_choice'?{kind:'single_choice',optionKey:o.key}:{kind:'multiple_choice',optionKeys:e.currentTarget.checked?[...value?.optionKeys??[],o.key]:(value?.optionKeys??[]).filter(k=>k!==o.key)})}/>{o.key}. <RichContent app={p.app} text={o.text}/></label>)}</fieldset>;
     if(q.type==='true_false')return <fieldset><legend>作答</legend>{[true,false].map(v=><label class="ef-option"><input type="radio" name={q.id} checked={value?.value===v} onChange={()=>onChange({kind:'true_false',value:v})}/>{v?'正确':'错误'}</label>)}</fieldset>;
     if(q.answer.kind==='fill_blank')return <>{q.answer.blanks.map((_,i)=><Field label={`第 ${i+1} 空`}><input value={value?.blanks?.[i]??''} onInput={e=>{const blanks=[...value?.blanks??[]];blanks[i]=e.currentTarget.value;onChange({kind:'fill_blank',blanks});}}/></Field>)}</>;
-    if(q.type==='case_analysis'&&q.answer.kind==='subjective'&&q.answer.rubric.length)return <>{q.answer.rubric.map(r=><Field label={`${r.description}（${r.points} 分）`}><textarea class="ef-case-answer" value={value?.subAnswers?.[r.id]??''} onInput={e=>{const subAnswers={...value?.subAnswers,[r.id]:e.currentTarget.value};onChange({kind:'subjective',subAnswers,text:q.answer.kind==='subjective'?q.answer.rubric.map(r=>`${r.description}\n${subAnswers[r.id]??''}`).join('\n\n'):''});}}/></Field>)}</>;
+    if(q.type==='case_analysis'&&q.answer.kind==='subjective'&&q.answer.rubric.length)return <>{q.answer.rubric.map(r=><Field label={hidePoints?r.description:`${r.description}（${r.points} 分）`}><textarea class="ef-case-answer" value={value?.subAnswers?.[r.id]??''} onInput={e=>{const subAnswers={...value?.subAnswers,[r.id]:e.currentTarget.value};onChange({kind:'subjective',subAnswers,text:q.answer.kind==='subjective'?q.answer.rubric.map(r=>`${r.description}\n${subAnswers[r.id]??''}`).join('\n\n'):''});}}/></Field>)}</>;
     return <Field label="主观题作答"><textarea class="ef-long-answer" value={value?.text??''} onInput={e=>onChange({kind:'subjective',text:e.currentTarget.value})}/></Field>;
 }
-function Exam({p,go,run}:Props){
+function Exam({p,go,run,immersive,toggleImmersive,feedback}:Props&{immersive:boolean;toggleImmersive:()=>void;feedback:ComponentChildren}){
     const [,tick]=useState(0);useEffect(()=>{const t=setInterval(()=>tick(v=>v+1),1000);return()=>clearInterval(t);},[]);
     const a=p.service.current,paper=p.service.paper;
     const [entered,setEntered]=useState(Date.now());
-    if(!a||!paper)return <Empty>先组卷或在首页继续考试。</Empty>;
-    if(a.status!=='in_progress')return <><p>本次作答已结束，答案已锁定。</p><button onClick={()=>go('report')}>查看报告</button></>;
+    const examRef=useRef<HTMLElement>(null),[fullscreen,setFullscreen]=useState(false);
+    useEffect(()=>{
+        const element=examRef.current;if(!element)return;
+        const doc=element.ownerDocument,changed=()=>setFullscreen(doc.fullscreenElement===element);
+        doc.addEventListener('fullscreenchange',changed);changed();
+        return()=>{doc.removeEventListener('fullscreenchange',changed);if(doc.fullscreenElement===element)void doc.exitFullscreen().catch(p.error);};
+    },[a?.id,a?.status,!!paper]);
+    if(!a||!paper)return <>{feedback}<Empty>先组卷或在首页继续考试。</Empty></>;
+    if(a.status!=='in_progress')return <>{feedback}<p>本次作答已结束，答案已锁定。</p><button onClick={()=>go('report')}>查看报告</button></>;
     const index=a.activeQuestionIndex,item=paper.items[index]!,q=item.snapshot,record=a.answers[q.id],remaining=Math.max(0,Math.ceil((Date.parse(a.deadlineAt)-Date.now())/1000));
     const answeredCount=Object.values(a.answers).filter(r=>answered(r.answer)).length,flags=Object.values(a.answers).filter(r=>r.flagged).length;
     const change=(answer:UserAnswer)=>{const at=Date.now();p.service.answer(q.id,answer,(at-entered)/1000);setEntered(at);};
     const move=(next:number)=>run(async()=>{await p.service.flush();a.activeQuestionIndex=next;await p.service.flush();setEntered(Date.now());p.notify();});
-    return <section class="ef-exam"><div class="ef-exam-bar"><strong role="timer" aria-label="剩余时间">{Math.floor(remaining/60)}:{String(remaining%60).padStart(2,'0')}</strong><span>已答 {answeredCount} / {paper.items.length}</span><button onClick={()=>run(async()=>{if(await confirm(p.app,'确认交卷',`未答 ${paper.items.length-answeredCount} 题，标记 ${flags} 题。交卷后无法修改答案。`)){await p.service.finish();go('report');}})}>交卷</button><button onClick={()=>{const el=document.querySelector('.ef-exam');if(el?.requestFullscreen)void el.requestFullscreen().catch(p.error);}}>全屏</button></div>
-        <details><summary>题号导航</summary><div class="ef-palette">{paper.items.map((item,i)=><button aria-current={i===index?'step':undefined} onClick={()=>move(i)}>{i+1}{answered(a.answers[item.questionId]?.answer)?' 已答':''}{a.answers[item.questionId]?.flagged?' ★':''}</button>)}</div></details>
-        <h3>{index+1}. {typeNames[q.type]} · {item.points} 分</h3><div class="ef-stem"><RichContent app={p.app} text={q.stem}/></div><AnswerInput key={q.id} p={p} q={q} value={record?.answer??null} onChange={change}/>
-        <div class="ef-actions"><button onClick={()=>{if(!record)p.service.answer(q.id,null);const r=p.service.current!.answers[q.id];if(r){r.flagged=!r.flagged;p.run(()=>p.service.flush());}}}>{record?.flagged?'取消标记':'标记疑问'}</button><button disabled={index===0} onClick={()=>move(index-1)}>上一题</button><button disabled={index===paper.items.length-1} onClick={()=>move(index+1)}>下一题</button><span role="status">{p.service.saveState==='saved'?'已保存':p.service.saveState==='saving'?'保存中':'保存失败，请重试'}</span></div>
+    return <section ref={examRef} class={`ef-exam${immersive?' ef-exam-immersive':''}`} aria-label="考试作答"><div class="ef-exam-bar">
+        {!immersive&&<><strong role="timer" aria-label="剩余时间">{Math.floor(remaining/60)}:{String(remaining%60).padStart(2,'0')}</strong><span>已答 {answeredCount} / {paper.items.length}</span></>}
+        <button onClick={()=>run(async()=>{
+            const el=examRef.current;if(el&&el.ownerDocument.fullscreenElement===el)await el.ownerDocument.exitFullscreen();
+            if(await confirm(p.app,'确认交卷',`未答 ${paper.items.length-answeredCount} 题，标记 ${flags} 题。交卷后无法修改答案。`)){await p.service.finish();go('report');}
+        })}>交卷</button>
+        <button aria-pressed={immersive} onClick={toggleImmersive}>{immersive?'退出沉浸':'进入沉浸模式'}</button>
+        <button aria-pressed={fullscreen} onClick={()=>run(async()=>{const el=examRef.current;if(!el)return;if(!el.requestFullscreen)throw new Error('当前环境不支持全屏，可继续使用沉浸模式。');if(el.ownerDocument.fullscreenElement===el)await el.ownerDocument.exitFullscreen();else await el.requestFullscreen();})}>{fullscreen?'退出全屏':'全屏'}</button></div>
+        {feedback}
+        {!immersive&&<><details><summary>题号导航</summary><div class="ef-palette">{paper.items.map((item,i)=><button aria-current={i===index?'step':undefined} onClick={()=>move(i)}>{i+1}{answered(a.answers[item.questionId]?.answer)?' 已答':''}{a.answers[item.questionId]?.flagged?' ★':''}</button>)}</div></details>
+        <h3>{index+1}. {typeNames[q.type]} · {item.points} 分</h3></>}
+        <div class="ef-stem"><RichContent app={p.app} text={q.stem}/></div><AnswerInput key={q.id} p={p} q={q} value={record?.answer??null} onChange={change} hidePoints={immersive}/>
+        <div class="ef-actions"><button onClick={()=>{if(!record)p.service.answer(q.id,null);const r=p.service.current!.answers[q.id];if(r){r.flagged=!r.flagged;p.run(()=>p.service.flush());}}}>{record?.flagged?'取消标记':'标记疑问'}</button><button disabled={index===0} onClick={()=>move(index-1)}>上一题</button><button disabled={index===paper.items.length-1} onClick={()=>move(index+1)}>下一题</button>
+            {(!immersive||p.service.saveState==='failed')&&<span role={p.service.saveState==='failed'?'alert':'status'}>{p.service.saveState==='saved'?'已保存':p.service.saveState==='saving'?'保存中':'保存失败，请重试'}</span>}</div>
     </section>;
 }
 function Report({p,go,run}:Props){

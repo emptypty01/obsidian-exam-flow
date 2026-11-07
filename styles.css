@@ -26,6 +26,9 @@
 .ef-exam { background: var(--background-primary); padding: 12px; overflow: auto; }
 .ef-exam-bar { position: sticky; top: 0; z-index: 1; background: var(--background-primary); display: flex; flex-wrap: wrap; gap: 16px; align-items: center; padding: 12px 0; }
 .ef-exam-bar strong { font-size: 28px; font-variant-numeric: tabular-nums; color: var(--text-accent); }
+.ef-root.ef-immersive { padding: 12px; }
+.ef-exam-immersive > .ef-stem { margin: 12px 0 20px; }
+.ef-exam-immersive > .ef-actions { margin-top: 16px; }
 .ef-root .ef-long-answer { min-height: 360px; }
 .ef-palette { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 0; }
 .ef-chart-row { display: grid; grid-template-columns: 110px 1fr 70px; gap: 12px; align-items: center; margin: 12px 0; }
