@@ -1,5 +1,6 @@
 import type { PaperConfig, PaperGenerationResult, Question, Paper, KnowledgePoint, KnowledgePointProgress } from '../types/domain';
 import { clone, meta, random, round } from '../core';
+import {isOrderedRealPaper} from './original-paper';
 
 export interface GenerationContext {
     papers?: Paper[];
@@ -10,7 +11,7 @@ export interface GenerationContext {
     today?: string;
 }
 export function generatePaper(config: PaperConfig, questions: Question[], context: GenerationContext = {}): PaperGenerationResult {
-    if(config.mode==='original')throw new Error('原卷组卷必须使用原卷完整性校验流程');
+    if(config.mode==='original'||isOrderedRealPaper(config))throw new Error('指定批次全部题目须通过保序校验流程；旧原卷模式仅供历史读取');
     const seed = config.seed ?? crypto.getRandomValues(new Uint32Array(1))[0]!;
     const rng = random(seed);
     const result: PaperGenerationResult = {ok:false,shortage:[],warnings:[],seed,usedAiSupplement:false};

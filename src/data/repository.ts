@@ -7,7 +7,7 @@ import {validateQuestion,duplicateSimilarity,questionFingerprint} from '../domai
 import {validateExam} from './config';
 import {mastery} from '../domain/review';
 import {bankSchema,knowledgeSchema,paperSchema,attemptSchema,learningSchema,originalPaperDefinitionSchema,originalPapersSchema} from './schemas';
-import {originalPaperKey,questionOriginalRef,originalSession} from '../domain/original-paper';
+import {originalPaperKey,realBatchName,originalSession} from '../domain/original-paper';
 import {CompactBankStore,decodeCompactFile} from './compact-banks';
 import type {LoopState} from '../learning/model';
 
@@ -128,10 +128,10 @@ export class Repository {
         const incoming=new Map<string,Question>();
         for(const q of questions){const same=this.questions.find(x=>x.id===q.id)??incoming.get(q.id);if(same&&!equivalent(same,q))throw new Error(`ID 冲突：${q.id}，请更换 ID 或通过编辑更新`);incoming.set(q.id,q);}
         let added=0,skipped=0;
-        // 同题出现在不同原卷时保留各自成员，避免跨卷去重造成缺题。
+        // 真题沿用现有批次分类，按题号保留成员；不再依赖原卷名称。
         const fingerprintKey=async(q:Question)=>{
-            const ref=questionOriginalRef(q),no=q.source.questionNo?.trim();
-            return JSON.stringify([ref?originalPaperKey(ref):null,ref?(no&&/^\d+$/.test(no)?String(Number(no)):no??null):null,await questionFingerprint(q)]);
+            const real=q.source.type==='real_exam',no=q.source.questionNo?.trim();
+            return JSON.stringify([real?[q.examId,q.subjectId,realBatchName(q)]:null,real?(no&&/^\d+$/.test(no)?String(Number(no)):no??null):null,await questionFingerprint(q)]);
         };
         const fingerprints=new Set(await Promise.all(this.questions.map(fingerprintKey)));
         for(const q of questions) {

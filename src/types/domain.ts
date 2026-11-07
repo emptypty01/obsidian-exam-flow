@@ -192,7 +192,10 @@ export interface PaperConfig {
   examId: Id;
   subjectIds: Id[];
   mode: PaperMode;
+  /** 仅兼容旧 original 历史配置，新组卷不使用。 */
   originalPaper?: OriginalPaperDefinition;
+  /** 真题界面已分类的完整批次名，例如 2020上、未知下。 */
+  realExamBatch?: string;
   chapterIds?: Id[];
   syllabusNodeIds?: Id[];
   knowledgePointIds?: Id[];

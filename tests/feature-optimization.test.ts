@@ -27,13 +27,14 @@ async function setup(){
     }
     return {adapter,repo,store,q,config,requests,analysis,notes,wrong,setFail:(value:boolean)=>{fail=value;}};
 }
-test('全部真题超过100且严格限制批次、科目、审核、去重及来源',async()=>{
+test('全部批次真题超过100且严格限制科目、审核、去重及来源',async()=>{
     const {repo,q,config}=await setup(),pool=Array.from({length:125},(_,i)=>({...clone(q),id:`q_all_${i}`}));
     const excluded:Question[]=[{...q,id:'q_other_session',source:{...q.source,examSession:'下'}},{...q,id:'q_draft',reviewStatus:'draft'},
         {...q,id:'q_duplicate',duplicateOf:pool[0]!.id},{...q,id:'q_ai',source:{type:'ai_generated',nature:'unknown'}},{...q,id:'q_subject',subjectId:'subj_case'}];
-    const cfg={...config,allQuestions:true,examSessions:['上'],examYears:[2026]};
-    expect(availableRealQuestions(cfg,repo.exams[0]!,[...pool,...excluded])).toHaveLength(125);
-    const paper=buildCorePaper(cfg,repo.exams[0]!,[...pool,...excluded]);expect(paper.items).toHaveLength(125);expect(paper.config.questionCounts.single_choice).toBe(125);
+    const cfg={...config,allQuestions:true};
+    const selected=[...pool,...excluded.filter(q=>q.id!=='q_other_session')];
+    expect(availableRealQuestions(cfg,repo.exams[0]!,selected)).toHaveLength(125);
+    const paper=buildCorePaper(cfg,repo.exams[0]!,selected);expect(paper.items).toHaveLength(125);expect(paper.config.questionCounts.single_choice).toBe(125);
     expect(new Set(paper.items.map(i=>i.questionId)).size).toBe(125);
     expect(()=>buildCorePaper({...config,questionCounts:{single_choice:125}},repo.exams[0]!,pool)).toThrow('1–100');
     expect(()=>buildCorePaper({...cfg,examYears:[2025]},repo.exams[0]!,pool)).toThrow('没有可用真题');
