@@ -167,7 +167,7 @@ export interface QuestionBank extends EntityMeta {
 }
 
 export type PaperMode =
-  | 'real' | 'ai' | 'mixed'
+  | 'real' | 'ai' | 'mixed' | 'original'
   | 'syllabus_mock'
   | 'chapter_drill'
   | 'real_exam_mock'
@@ -176,10 +176,23 @@ export type PaperMode =
   | 'important_kp_drill'
   | 'adaptive';
 
+export interface OriginalPaperRef {
+  examId: Id;
+  subjectId: Id;
+  examYear: number;
+  examSession: string;
+  paperName: string;
+}
+
+export interface OriginalPaperDefinition extends OriginalPaperRef {
+  expectedQuestionCount: number;
+}
+
 export interface PaperConfig {
   examId: Id;
   subjectIds: Id[];
   mode: PaperMode;
+  originalPaper?: OriginalPaperDefinition;
   chapterIds?: Id[];
   syllabusNodeIds?: Id[];
   knowledgePointIds?: Id[];

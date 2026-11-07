@@ -1,0 +1,64 @@
+import {build} from 'esbuild';
+import {chromium,expect} from '@playwright/test';
+import {createServer} from 'node:http';
+import {readFile,mkdir} from 'node:fs/promises';
+import {resolve} from 'node:path';
+
+const output=process.env.EXAMFLOW_TEST_OUTPUT??'D:/plan&exec&test/20261107-ExamFlow-原卷按序组卷/log/browser';
+await mkdir(output,{recursive:true});
+const bundle=await build({entryPoints:['tests/browser/core-harness.tsx'],bundle:true,write:false,format:'iife',target:'es2022',alias:{obsidian:resolve('tests/browser/obsidian-mock.ts')}});
+const css=await readFile('styles.css','utf8');
+const html=`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>:root{--font-interface:system-ui;--background-primary:#fff;--text-normal:#20242b;--text-muted:#57606a;--background-modifier-border:#d0d7de;--interactive-accent:#285ac5;--text-on-accent:#fff;--text-error:#b42318}*{box-sizing:border-box}body{margin:0}button,input,select,textarea{font:inherit}.modal{position:fixed;inset:10%;z-index:10;background:white;padding:24px;border:1px solid #285ac5;overflow:auto}${css}</style><div id="app"></div><script>${bundle.outputFiles[0].text.replaceAll('</script>','<\\/script>')}</script></html>`;
+const server=createServer((_req,res)=>{res.setHeader('Content-Type','text/html;charset=utf-8');res.end(html);});
+await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+let browser;
+try{
+    browser=await chromium.launch({channel:'msedge',headless:true});
+    const page=await browser.newPage({viewport:{width:1280,height:900}}),errors=[];
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}`);
+    await page.waitForFunction(()=>window.testPlugin);
+    await page.evaluate(async()=>{
+        const p=window.testPlugin,bank=p.repo.banks.find(b=>b.subjectId==='subj_comprehensive'),base=bank.questions[0];
+        const questions=Array.from({length:75},(_,i)=>({...structuredClone(base),id:`q_order_${75-i}`,stem:`原卷第 ${75-i} 题`,source:{type:'real_exam',nature:'official',examYear:2020,examSession:'上',paperName:'综合知识 A 卷',questionNo:String(75-i)}}));
+        questions[0].options.reverse();
+        questions.push({...structuredClone(questions[0]),id:'q_order_b',source:{...questions[0].source,paperName:'综合知识 B 卷',questionNo:'1'}});
+        await p.repo.saveBank({...bank,questions});p.notify();
+    });
+    const nav=name=>page.locator('nav').getByRole('button',{name,exact:true});
+    await nav('组卷').click();await page.getByLabel('组卷类型').selectOption('original');
+    await expect(page.getByLabel('AI 出题要求')).toHaveCount(0);
+    await expect(page.getByLabel('题目数量',{exact:true})).toHaveCount(0);
+    await page.getByLabel('真题批次',{exact:true}).selectOption('2020上');
+    const original=page.getByLabel('具体原卷');
+    await expect(original.locator('option')).toHaveCount(3);
+    await original.selectOption({label:'综合知识 A 卷'});
+    const generate=page.getByRole('button',{name:'生成并预览',exact:true});
+    await expect(generate).toBeDisabled();
+    await page.getByLabel('原卷应有题数（按原资料核对）').fill('75');
+    await page.getByRole('button',{name:'保存原卷题数',exact:true}).click();
+    await expect(page.getByText('已保存应有题数：75；生成时使用此记录。',{exact:true})).toBeVisible();
+    await expect(generate).toBeEnabled();
+    await page.screenshot({path:output+'/original-desktop.png',fullPage:true});
+    await generate.click();await expect(page.locator('.modal h2')).toHaveText('试卷已保存');
+    await page.locator('.modal').getByRole('button',{name:'取消',exact:true}).click();
+    const result=await page.evaluate(()=>{const p=window.testPlugin.repo.papers.at(-1);return {numbers:p.items.map(i=>i.snapshot.source.questionNo),options:p.items.at(-1).snapshot.options.map(o=>o.key),ai:window.testAiRequests.length};});
+    expect(result.numbers).toEqual(Array.from({length:75},(_,i)=>String(i+1)));expect(result.options).toEqual(['B','A']);expect(result.ai).toBe(0);
+    await nav('试卷历史').click();await expect(page.locator('main article')).toHaveCount(1);
+    await page.getByRole('button',{name:'开始作答',exact:true}).click();
+    await expect(page.locator('fieldset input')).toHaveCount(2);
+    await page.getByRole('button',{name:'下一题',exact:true}).click();
+    expect(await page.evaluate(()=>window.testPlugin.service.current.activeQuestionIndex)).toBe(1);
+    await nav('组卷').click();await page.getByLabel('组卷类型').selectOption('original');
+    await page.getByLabel('真题批次',{exact:true}).selectOption('2020上');await original.selectOption({label:'综合知识 A 卷'});
+    await expect(page.getByLabel('原卷应有题数（按原资料核对）')).toHaveValue('75');
+    await page.evaluate(async()=>{const p=window.testPlugin;await p.repo.removeQuestion('q_order_75');p.notify();});
+    await expect(page.getByRole('alert')).toContainText('缺少原题号：75');await expect(generate).toBeDisabled();
+    await page.setViewportSize({width:420,height:850});await page.screenshot({path:output+'/original-mobile-error.png',fullPage:true});
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+    await page.getByLabel('组卷类型').selectOption('real');await expect(page.getByLabel('题目数量',{exact:true})).toBeVisible();
+    await expect(page.getByLabel(/^全部题目/)).toBeVisible();expect(errors).toEqual([]);
+    console.log('通过：原卷选择与题数保存、75题原序和选项保持、无AI调用、历史及作答、缺题阻断、移动端无横向溢出、原有随机组卷入口。');
+}finally{
+    await browser?.close();await new Promise(resolve=>server.close(resolve));
+}

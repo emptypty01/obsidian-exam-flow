@@ -2,8 +2,13 @@ import type {ExamConfig,Paper,PaperConfig,Question} from '../types/domain';
 import {generatePaper} from './generator';
 import {subjectType,examSession} from '../data/compact-banks';
 import {clone} from '../core';
+import {buildOriginalPaper,originalPaperQuestions} from './original-paper';
 
 export function paperRequirements(config:PaperConfig,exam:ExamConfig,questions:Question[]){
+    if(config.mode==='original'){
+        const result=originalPaperQuestions(config,exam,questions);
+        return {subject:result.subject,type:result.questions[0]!.type,count:result.questions.length,aiCount:0,real:result.questions};
+    }
     if(!['real','ai','mixed'].includes(config.mode)||config.examId!==exam.id||config.subjectIds.length!==1)throw new Error('请选择真题、AI 出题或真题+AI，以及一个有效科目');
     const subject=exam.subjects.find(s=>s.id===config.subjectIds[0]);if(!subject)throw new Error('科目不存在');
     const type=subjectType(subject.name,subject.questionTypes);
@@ -27,6 +32,10 @@ export function availableRealQuestions(config:Pick<PaperConfig,'examId'|'subject
         &&(!config.examSessions?.length||config.examSessions.includes(examSession(q.source))));
 }
 export function buildCorePaper(config:PaperConfig,exam:ExamConfig,questions:Question[],generated:Question[]=[]):Paper {
+    if(config.mode==='original'){
+        if(generated.length)throw new Error('原卷组卷不能包含 AI 补题');
+        return buildOriginalPaper(config,exam,questions);
+    }
     const req=paperRequirements(config,exam,questions),seed=config.seed??crypto.getRandomValues(new Uint32Array(1))[0]!;
     if(generated.length!==req.aiCount||new Set(generated.map(q=>q.id)).size!==generated.length||generated.some(q=>q.examId!==exam.id||q.subjectId!==req.subject.id||q.type!==req.type||q.source.type!=='ai_generated'||q.reviewStatus!=='approved'))throw new Error('AI 题量、题型、来源或审核状态与配置不一致');
     const base={...config,mode:'syllabus_mock' as const,seed,questionCounts:{[req.type]:req.count-req.aiCount},excludeRecentPapers:0};

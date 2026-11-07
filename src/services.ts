@@ -6,6 +6,7 @@ import {saveAnswer,startAttempt,submitAttempt,adjustScore} from './domain/attemp
 import {updateProgress,risk,sm2,initialReview,mastery} from './domain/review';
 import {wrongQuestions} from './domain/stats';
 import {buildCorePaper} from './domain/core-paper';
+import {originalPaperKey} from './domain/original-paper';
 
 export class ExamService {
     private finishing?:Promise<void>;
@@ -19,10 +20,16 @@ export class ExamService {
     get wrong(){return wrongQuestions(this.repo.attempts,this.repo.papers,this.repo.state.wrong);}
     async generateCore(config:PaperConfig,generated:Question[]=[]):Promise<Paper>{
         const exam=this.repo.exams.find(e=>e.id===config.examId);if(!exam)throw new Error('考试不存在');
+        if(config.mode==='original'){
+            const saved=config.originalPaper&&this.repo.originalPapers.find(p=>originalPaperKey(p)===originalPaperKey(config.originalPaper!));
+            if(!saved)throw new Error('请先填写并保存原卷应有题数');
+            config={...config,originalPaper:clone(saved)};
+        }
         const paper=buildCorePaper(config,exam,this.repo.questions,generated);await this.repo.savePaper(paper);this.changed();return paper;
     }
     async deletePaper(paperId:string){await this.flush();await this.repo.deletePaper(paperId);if(this.current?.paperId===paperId)this.current=undefined;this.changed();}
     async generate(config:PaperConfig,manualIds?:string[]):Promise<Paper>{
+        if(config.mode==='original')return this.generateCore(config);
         const wrong=Object.fromEntries(this.wrong.filter(w=>!w.mastered).map(w=>[w.questionId,w.wrongCount]));
         const riskMap=Object.fromEntries(Object.entries(this.repo.state.progress).map(([id,p])=>[id,risk(p.recentOutcomes,p.review)]));
         const result=generatePaper(config,manualIds?this.repo.questions.filter(q=>manualIds.includes(q.id)):this.repo.questions,{papers:this.repo.papers,wrong,knowledge:this.repo.knowledge,progress:this.repo.state.progress,risk:riskMap,today:localDate()});

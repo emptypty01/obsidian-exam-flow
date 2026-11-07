@@ -10,6 +10,7 @@ export interface GenerationContext {
     today?: string;
 }
 export function generatePaper(config: PaperConfig, questions: Question[], context: GenerationContext = {}): PaperGenerationResult {
+    if(config.mode==='original')throw new Error('原卷组卷必须使用原卷完整性校验流程');
     const seed = config.seed ?? crypto.getRandomValues(new Uint32Array(1))[0]!;
     const rng = random(seed);
     const result: PaperGenerationResult = {ok:false,shortage:[],warnings:[],seed,usedAiSupplement:false};

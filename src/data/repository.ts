@@ -1,12 +1,13 @@
 import {sameJson} from '../core';
-import type {Attempt,ExamConfig,KnowledgePoint,KnowledgePointProgress,Paper,Question,QuestionBank,WrongQuestionStatus} from '../types/domain';
+import type {Attempt,ExamConfig,KnowledgePoint,KnowledgePointProgress,Paper,Question,QuestionBank,WrongQuestionStatus,OriginalPaperDefinition} from '../types/domain';
 import {Storage,safePath} from './storage';
 import {meta,now,clone} from '../core';
 import {seedExam,sampleQuestions,seedKnowledge} from '../seed';
 import {validateQuestion,duplicateSimilarity,questionFingerprint} from '../domain/validation';
 import {validateExam} from './config';
 import {mastery} from '../domain/review';
-import {bankSchema,knowledgeSchema,paperSchema,attemptSchema,learningSchema} from './schemas';
+import {bankSchema,knowledgeSchema,paperSchema,attemptSchema,learningSchema,originalPaperDefinitionSchema,originalPapersSchema} from './schemas';
+import {originalPaperKey,questionOriginalRef,originalSession} from '../domain/original-paper';
 import {CompactBankStore,decodeCompactFile} from './compact-banks';
 import type {LoopState} from '../learning/model';
 
@@ -15,6 +16,8 @@ export class Repository {
     loopData?:LoopState;
     private mutation:Promise<void>=Promise.resolve();
     private stateMutation:Promise<void>=Promise.resolve();
+    private originalPaperMutation:Promise<void>=Promise.resolve();
+    originalPapers:OriginalPaperDefinition[]=[];
     private attemptMutations=new Map<string,Promise<void>>();
     exams:ExamConfig[]=[]; banks:QuestionBank[]=[]; papers:Paper[]=[]; attempts:Attempt[]=[]; knowledge:KnowledgePoint[]=[];
     state:LearningState={schemaVersion:1,progress:{},wrong:{},appliedAttemptIds:[]};
@@ -33,6 +36,9 @@ export class Repository {
             for(const kp of seedKnowledge)await this.saveKnowledge(kp);
         } else {if(config.schemaVersion!==1)throw new Error('考试配置版本不支持，请先升级插件'); this.exams=config.exams;}
         this.banks=await this.bankStore.load();
+        const originals=await this.storage.readJson(this.path('config/original-papers.json'));
+        this.originalPapers=originals?originalPapersSchema.parse(originals).papers:[];
+        if(new Set(this.originalPapers.map(originalPaperKey)).size!==this.originalPapers.length)throw new Error('原卷配置存在重复身份');
         for(const bank of this.banks)for(const q of bank.questions)validateQuestion(q);
         this.papers=await this.loadFolder<Paper>('papers'); this.attempts=await this.loadFolder<Attempt>('attempts');
         this.knowledge=[];
@@ -56,6 +62,15 @@ export class Repository {
         return result;
     }
     get questions():Question[]{return this.banks.flatMap(b=>b.questions);}
+    saveOriginalPaper(value:OriginalPaperDefinition):Promise<void>{
+        const snapshot=clone(value),next=this.originalPaperMutation.catch(()=>{}).then(async()=>{
+            const paper=originalPaperDefinitionSchema.parse(snapshot);
+            paper.examSession=originalSession(paper.examSession);
+            if(!this.exams.some(e=>e.id===paper.examId&&e.subjects.some(s=>s.id===paper.subjectId)))throw new Error('原卷考试或科目不存在');
+            const key=originalPaperKey(paper),papers=[...this.originalPapers.filter(p=>originalPaperKey(p)!==key),paper];
+            await this.storage.writeJson(this.path('config/original-papers.json'),{schemaVersion:1,papers});this.originalPapers=papers;
+        });this.originalPaperMutation=next;return next;
+    }
     async saveExams(exams:ExamConfig[]):Promise<void> {
         exams.forEach(validateExam);
         const subjectIds=exams.flatMap(e=>e.subjects.map(s=>s.id));
@@ -113,9 +128,14 @@ export class Repository {
         const incoming=new Map<string,Question>();
         for(const q of questions){const same=this.questions.find(x=>x.id===q.id)??incoming.get(q.id);if(same&&!equivalent(same,q))throw new Error(`ID 冲突：${q.id}，请更换 ID 或通过编辑更新`);incoming.set(q.id,q);}
         let added=0,skipped=0;
-        const fingerprints=new Set(await Promise.all(this.questions.map(questionFingerprint)));
+        // 同题出现在不同原卷时保留各自成员，避免跨卷去重造成缺题。
+        const fingerprintKey=async(q:Question)=>{
+            const ref=questionOriginalRef(q),no=q.source.questionNo?.trim();
+            return JSON.stringify([ref?originalPaperKey(ref):null,ref?(no&&/^\d+$/.test(no)?String(Number(no)):no??null):null,await questionFingerprint(q)]);
+        };
+        const fingerprints=new Set(await Promise.all(this.questions.map(fingerprintKey)));
         for(const q of questions) {
-            const fingerprint=await questionFingerprint(q);
+            const fingerprint=await fingerprintKey(q);
             if(fingerprints.has(fingerprint)){skipped++;continue;}
             const similar=this.questions.find(x=>x.id!==q.id&&duplicateSimilarity(x,q)>=0.9);
             if(similar&&!allowSimilar)throw new Error('存在疑似重复题，请预览后确认仍导入');

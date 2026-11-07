@@ -1,21 +1,23 @@
 import {sameJson} from '../core';
 import {Repository} from './repository';
+import {originalPaperKey} from '../domain/original-paper';
 import {clone,now} from '../core';
 import {validateQuestion} from '../domain/validation';
-import type {ExamConfig,QuestionBank,KnowledgePoint,Paper,Attempt,ExamFlowSettings} from '../types/domain';
+import type {ExamConfig,QuestionBank,KnowledgePoint,Paper,Attempt,ExamFlowSettings,OriginalPaperDefinition} from '../types/domain';
 import type {LearningState} from './repository';
 import {parseSettings} from '../settings';
 import {validateExam} from './config';
-import {bankSchema,knowledgeSchema,paperSchema,attemptSchema,progressSchema,wrongStatusSchema} from './schemas';
+import {bankSchema,knowledgeSchema,paperSchema,attemptSchema,progressSchema,wrongStatusSchema,originalPapersSchema} from './schemas';
 import {compactBankDocuments} from './compact-banks';
 import {emptyLoop,loopSchema,type LoopState} from '../learning/model';
 import {safePath} from './storage';
-export interface Bundle {format:'examflow-backup';schemaVersion:1;exportedAt:string;exams:ExamConfig[];banks:QuestionBank[];knowledgePoints:KnowledgePoint[];papers:Paper[];attempts:Attempt[];deviceId:string;progress:LearningState['progress'];wrongStatus:LearningState['wrong'];appliedAttemptIds:string[];settings?:ExamFlowSettings;learningLoop?:LoopState;knowledgeNotes?:{path:string;text:string}[]}
-export function exportBundle(repo:Repository,settings?:ExamFlowSettings):Bundle{return clone({format:'examflow-backup',schemaVersion:1,exportedAt:now(),exams:repo.exams,banks:repo.banks,knowledgePoints:repo.knowledge,papers:repo.papers,attempts:repo.attempts,deviceId:repo.storage.deviceId,progress:repo.state.progress,wrongStatus:repo.state.wrong,appliedAttemptIds:repo.state.appliedAttemptIds,...repo.loopData?{learningLoop:repo.loopData}:{},...settings?{settings:parseSettings(settings)}:{}});}
+export interface Bundle {format:'examflow-backup';schemaVersion:1;exportedAt:string;exams:ExamConfig[];banks:QuestionBank[];knowledgePoints:KnowledgePoint[];papers:Paper[];attempts:Attempt[];deviceId:string;progress:LearningState['progress'];wrongStatus:LearningState['wrong'];appliedAttemptIds:string[];settings?:ExamFlowSettings;originalPapers?:OriginalPaperDefinition[];learningLoop?:LoopState;knowledgeNotes?:{path:string;text:string}[]}
+export function exportBundle(repo:Repository,settings?:ExamFlowSettings):Bundle{return clone({format:'examflow-backup',schemaVersion:1,exportedAt:now(),exams:repo.exams,originalPapers:repo.originalPapers,banks:repo.banks,knowledgePoints:repo.knowledge,papers:repo.papers,attempts:repo.attempts,deviceId:repo.storage.deviceId,progress:repo.state.progress,wrongStatus:repo.state.wrong,appliedAttemptIds:repo.state.appliedAttemptIds,...repo.loopData?{learningLoop:repo.loopData}:{},...settings?{settings:parseSettings(settings)}:{}});}
 export function parseBundle(raw:unknown):Bundle{
     const b=raw as Bundle;
     if(b?.format!=='examflow-backup'||b.schemaVersion!==1||![b.exams,b.banks,b.knowledgePoints,b.papers,b.attempts].every(Array.isArray)||!b.progress||!b.wrongStatus||!Array.isArray(b.appliedAttemptIds))throw new Error('备份格式或版本无效');
     b.exams=b.exams.map(validateExam);
+    if(b.originalPapers){b.originalPapers=originalPapersSchema.parse({schemaVersion:1,papers:b.originalPapers}).papers;if(new Set(b.originalPapers.map(originalPaperKey)).size!==b.originalPapers.length)throw new Error('备份内原卷配置重复');}
     if(b.settings)b.settings=parseSettings(b.settings);
     if(b.learningLoop){b.learningLoop=loopSchema.parse(b.learningLoop) as unknown as LoopState;for(const p of b.learningLoop.points)safePath(p.path);for(const r of b.learningLoop.revisions)safePath(r.path);}
     if(b.knowledgeNotes){if(!Array.isArray(b.knowledgeNotes)||b.knowledgeNotes.some(n=>typeof n.path!=='string'||typeof n.text!=='string'||!b.learningLoop?.points.some(p=>p.path===n.path)))throw new Error('备份笔记缺少有效知识点关联');for(const n of b.knowledgeNotes)safePath(n.path);}
@@ -35,6 +37,7 @@ export function previewBundle(repo:Repository,b:Bundle):string[]{
     const pairs:[{id:string}[],{id:string}[]][]=[[repo.exams,b.exams],[repo.banks,b.banks],[repo.knowledge,b.knowledgePoints],[repo.papers,b.papers],[repo.attempts,b.attempts]];
     for(const [local,incoming]of pairs)for(const entity of incoming){const old=local.find(e=>e.id===entity.id);if(old&&!sameJson(old,entity))conflicts.push(entity.id);}
     for(const key of new Set([...Object.keys(repo.state.progress),...Object.keys(repo.state.wrong)]))if((b.progress[key]&&repo.state.progress[key]&&!sameJson(b.progress[key],repo.state.progress[key]))||(b.wrongStatus[key]&&repo.state.wrong[key]&&!sameJson(b.wrongStatus[key],repo.state.wrong[key])))conflicts.push(key);
+    for(const paper of b.originalPapers??[]){const old=repo.originalPapers.find(p=>originalPaperKey(p)===originalPaperKey(paper));if(old&&!sameJson(old,paper))conflicts.push(`原卷:${paper.paperName}`);}
     if(b.learningLoop&&repo.loopData&&!sameJson(b.learningLoop,repo.loopData))conflicts.push('学习闭环状态与笔记');
     return conflicts;
 }
@@ -45,6 +48,7 @@ export async function restoreBundle(repo:Repository,raw:unknown,policy:'reject'|
     for(const attempt of b.attempts){const old=repo.attempts.find(a=>a.id===attempt.id);if(old&&old.status!=='in_progress'&&policy==='use_backup'&&(!sameJson(old.answers,attempt.answers)||old.status!==attempt.status))throw new Error(`历史答卷已锁定，不能替换：${attempt.id}`);}
     await writeBackup(repo);
     await repo.saveExams(merge(repo.exams,b.exams));
+    for(const paper of b.originalPapers??[])if(policy==='use_backup'||!repo.originalPapers.some(p=>originalPaperKey(p)===originalPaperKey(paper)))await repo.saveOriginalPaper(paper);
     for(const bank of b.banks){const local=repo.banks.find(x=>x.subjectId===bank.subjectId);if(!local)await repo.saveBank(bank);else await repo.saveBank({...local,questions:merge(local.questions,bank.questions),updatedAt:now()});}
     for(const kp of b.knowledgePoints)if(policy==='use_backup'||!repo.knowledge.some(x=>x.id===kp.id))await repo.saveKnowledge(kp);
     for(const paper of b.papers)if(!repo.papers.some(x=>x.id===paper.id))await repo.savePaper(paper);
@@ -73,7 +77,7 @@ export async function recoverFile(repo:Repository,path:string):Promise<unknown|n
                 const subject=b.exams.flatMap(e=>e.subjects).find(s=>s.id===bank.subjectId);if(!subject)continue;
                 const documents=compactBankDocuments(bank,subject),document=documents[relative.split('/').at(-1)!];if(document)return document;
             }
-            const recovered=relative==='config/exams.json'?{schemaVersion:1,exams:b.exams}:relative==='state/learning-loop.json'?b.learningLoop:relative==='state/learning.json'?{schemaVersion:1,progress:b.progress,wrong:b.wrongStatus,appliedAttemptIds:b.appliedAttemptIds}:relative.startsWith('banks/')?b.banks.find(bank=>bank.subjectId===entityId):relative.startsWith('papers/')?b.papers.find(p=>p.id===entityId):relative.startsWith('attempts/')?b.attempts.find(a=>a.id===entityId):null;
+            const recovered=relative==='config/original-papers.json'&&b.originalPapers?{schemaVersion:1,papers:b.originalPapers}:relative==='config/exams.json'?{schemaVersion:1,exams:b.exams}:relative==='state/learning-loop.json'?b.learningLoop:relative==='state/learning.json'?{schemaVersion:1,progress:b.progress,wrong:b.wrongStatus,appliedAttemptIds:b.appliedAttemptIds}:relative.startsWith('banks/')?b.banks.find(bank=>bank.subjectId===entityId):relative.startsWith('papers/')?b.papers.find(p=>p.id===entityId):relative.startsWith('attempts/')?b.attempts.find(a=>a.id===entityId):null;
             if(recovered)return recovered;
         }catch{continue;}
     }

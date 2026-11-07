@@ -2,6 +2,9 @@ import {z} from 'zod';
 import {questionSchema} from '../domain/validation';
 const text=z.string(),strings=z.array(text),timestamp=z.iso.datetime({offset:true});
 const entity={id:z.string().regex(/^[\w-]+$/),schemaVersion:z.literal(1),createdAt:timestamp,updatedAt:timestamp};
+export const originalPaperDefinitionSchema=z.object({examId:text.trim().min(1),subjectId:text.trim().min(1),examYear:z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    examSession:text.trim().min(1).refine(value=>value!=='批次未知','请填写实际批次'),paperName:text.trim().min(1),expectedQuestionCount:z.number().int().positive().max(Number.MAX_SAFE_INTEGER)});
+export const originalPapersSchema=z.object({schemaVersion:z.literal(1),papers:z.array(originalPaperDefinitionSchema)});
 export const bankSchema=z.object({...entity,name:text,examId:text,subjectId:text,questions:z.array(questionSchema)});
 export const knowledgeSchema=z.object({...entity,id:z.string().regex(/^kp_[\w-]+$/),name:text.trim().min(1),examId:text,subjectId:text,chapterIds:strings,syllabusNodeIds:strings,importance:z.number().int().min(1).max(5),selfRating:z.number().int().min(1).max(5).optional(),definition:text.optional(),relatedNotePaths:strings,tags:strings});
 const review=z.object({ease:z.number().min(1.3),intervalDays:z.number().int().nonnegative(),repetitions:z.number().int().nonnegative(),lapses:z.number().int().nonnegative(),dueAt:z.iso.date(),lastReviewedAt:timestamp.optional(),lastQuality:z.number().int().min(0).max(5).optional()});

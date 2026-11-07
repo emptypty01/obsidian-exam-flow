@@ -12,6 +12,7 @@ import {duplicateSimilarity,validateQuestion} from '../domain/validation';
 import {subjectType,examSession} from '../data/compact-banks';
 import {pointStatistics} from '../learning/evidence';
 import {availableRealQuestions} from '../domain/core-paper';
+import {originalPaperCandidates,originalPaperKey,originalPaperQuestions,questionOriginalRef} from '../domain/original-paper';
 import {Wrong,History} from './review-pages';
 import {readStudyNotes,type StudyNote} from '../learning/notes';
 import {questionImagePaths} from '../learning/analysis';
@@ -19,7 +20,7 @@ import {questionImagePaths} from '../learning/analysis';
 const routes:Record<string,string>={home:'首页',bank:'题库',generate:'组卷',exam:'考试',wrong:'错题',history:'试卷历史'};
 const titles={...routes,report:'报告',conflicts:'同步冲突'} as Record<string,string>;
 const statusNames:Record<string,string>={draft:'草稿',pending_review:'待审核',approved:'已审核',rejected:'拒绝',in_progress:'进行中',submitted:'已交卷待评分',graded:'已评分',abandoned:'已放弃'};
-const paperModes={real:'真题',ai:'AI出题',mixed:'真题+AI'};
+const paperModes={real:'真题',original:'原卷组卷',ai:'AI出题',mixed:'真题+AI'};
 const hasAiAnswer=(q:Question)=>q.source.type==='ai_generated'||(q.extra?.examflowImport as {answerOrigin?:string}|undefined)?.answerOrigin==='ai';
 export function AppView({plugin:p}: {plugin:ExamFlowPlugin;revision?:number}){
     const [,tick]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -92,6 +93,10 @@ function QuestionEditor({question,p,close,saved}:{question:Question;p:ExamFlowPl
         <Field label="科目"><select value={q.subjectId} onChange={e=>update({subjectId:e.currentTarget.value})}>{p.repo.exams.flatMap(e=>e.subjects).map(s=><option value={s.id}>{s.name}</option>)}</select></Field>
         {q.source.type==='real_exam'&&<Field label="真题年份"><input type="number" min="1" step="1" value={q.source.examYear??''} onInput={e=>update({source:{...q.source,examYear:e.currentTarget.value?Number(e.currentTarget.value):undefined}})}/></Field>}
         {q.source.type==='real_exam'&&<Field label="真题批次"><select value={examSession(q.source)} onChange={e=>update({source:{...q.source,examSession:e.currentTarget.value==='批次未知'?undefined:e.currentTarget.value}})}><option value="上">上半年</option><option value="下">下半年</option><option value="批次未知">未知批次</option></select></Field>}
+        {q.source.type==='real_exam'&&<><Field label="具体批次（可填写上午、下午等）"><input value={q.source.examSession??''} onInput={e=>update({source:{...q.source,examSession:e.currentTarget.value||undefined}})}/></Field>
+            <Field label="原卷名称"><input value={q.source.paperName??''} onInput={e=>update({source:{...q.source,paperName:e.currentTarget.value||undefined}})}/></Field>
+            <Field label="原题号"><input inputMode="numeric" value={q.source.questionNo??''} onInput={e=>update({source:{...q.source,questionNo:e.currentTarget.value||undefined}})}/></Field></>}
+        {q.duplicateOf&&<p role="alert">此题标记为 {q.duplicateOf} 的重复题。<button onClick={()=>update({duplicateOf:undefined})}>核对后清除重复标记</button></p>}
         <Field label="分值"><input type="number" min="0.01" step="0.01" value={q.scoringRule.points} onInput={e=>update({scoringRule:{...q.scoringRule,points:Number(e.currentTarget.value)}})}/></Field>
         {q.options?.map((option,i)=><Field label={`选项 ${option.key}`}><input value={option.text} onInput={e=>update({options:q.options!.map((o,n)=>n===i?{...o,text:e.currentTarget.value}:o)})}/></Field>)}
         {q.options&&<button onClick={()=>update({options:[...q.options!,{key:String.fromCharCode(65+q.options!.length),text:'新选项'}]})}>添加选项</button>}
@@ -110,9 +115,19 @@ function QuestionEditor({question,p,close,saved}:{question:Question;p:ExamFlowPl
 }
 function Generate({p,go,run}:Props){
     const exam=p.activeExam;
+    const [originalKey,setOriginalKey]=useState(''),[expectedCount,setExpectedCount]=useState('');
     const [subject,setSubject]=useState(exam.subjects[0]!.id),[mode,setMode]=useState<PaperConfig['mode']>('real'),[count,setCount]=useState(10),[allQuestions,setAllQuestions]=useState(false),[aiCount,setAiCount]=useState(5),[batch,setBatch]=useState(''),[minutes,setMinutes]=useState(exam.subjects[0]!.defaultDurationMinutes),[instruction,setInstruction]=useState('');
     const selected=exam.subjects.find(s=>s.id===subject)!,type=subjectType(selected.name,selected.questionTypes);
-    const batches=[...new Set(p.repo.questions.filter(q=>q.examId===exam.id&&q.subjectId===subject&&q.source.type==='real_exam').map(q=>`${q.source.examYear??'未知'}${examSession(q.source)}`))].sort().reverse();
+    const originalRefs=originalPaperCandidates(p.repo.questions).filter(ref=>ref.examId===exam.id&&ref.subjectId===subject);
+    const originals=originalRefs.filter(ref=>`${ref.examYear}${ref.examSession}`===batch);
+    const original=originals.find(ref=>originalPaperKey(ref)===originalKey);
+    const savedOriginal=original&&p.repo.originalPapers.find(ref=>originalPaperKey(ref)===originalKey);
+    const batches=mode==='original'?[...new Set(originalRefs.map(ref=>`${ref.examYear}${ref.examSession}`))]:[...new Set(p.repo.questions.filter(q=>q.examId===exam.id&&q.subjectId===subject&&q.source.type==='real_exam').map(q=>`${q.source.examYear??'未知'}${examSession(q.source)}`))].sort().reverse();
+    const hasAi=mode==='ai'||mode==='mixed';
+    const incomplete=p.repo.questions.filter(q=>q.examId===exam.id&&q.subjectId===subject&&q.source.type==='real_exam'&&!questionOriginalRef(q)).length;
+    let originalError='';
+    if(mode==='original'&&savedOriginal){try{originalPaperQuestions({examId:exam.id,subjectIds:[subject],mode,originalPaper:savedOriginal,questionCounts:{},durationMinutes:minutes,excludeRecentPapers:0,allowRepeatWithinPaper:false},exam,p.repo.questions);}catch(e){originalError=p.message(e);}}
+    useEffect(()=>setExpectedCount(savedOriginal?String(savedOriginal.expectedQuestionCount):''),[originalKey,savedOriginal?.expectedQuestionCount]);
     const [focus,setFocus]=useState(false),[focusCount,setFocusCount]=useState<number|undefined>(),[pointIds,setPointIds]=useState<string[]|undefined>(),[referencePaths,setReferencePaths]=useState<string[]>([]),[notes,setNotes]=useState<StudyNote[]>([]),[noteError,setNoteError]=useState('');
     const year=batch.match(/^\d{4}/)?.[0],session=batch.replace(/^\d{4}|^未知/,'');
     const available=availableRealQuestions({examId:exam.id,subjectIds:[subject],examYears:year?[Number(year)]:[],examSessions:batch?[session]:[]},exam,p.repo.questions).length;
@@ -120,23 +135,31 @@ function Generate({p,go,run}:Props){
     const stats=p.learning?pointStatistics(p.learning).filter(s=>s.point.examId===exam.id&&s.point.subjectIds.includes(subject)):[];
     const recommended=stats.filter(s=>!s.mastered&&s.wrongCount>0).slice(0,5).map(s=>s.point.id),selectedPoints=pointIds??recommended;
     useEffect(()=>{setPointIds(undefined);setReferencePaths([]);setNotes([]);setNoteError('');if(p.learning)void readStudyNotes(p.learning,p.settings.knowledgeFolder,exam.id,subject).then(setNotes).catch(e=>setNoteError(p.message(e)));},[subject,p.settings.knowledgeFolder]);
-    return <div class="ef-generate"><div class="ef-filters ef-generate-grid"><Field label="组卷类型"><select value={mode} onChange={e=>{const value=e.currentTarget.value as PaperConfig['mode'];setMode(value);setAllQuestions(false);if(value==='mixed'&&count<2)setCount(2);setAiCount(Math.max(1,Math.floor(Math.max(2,count)/2)));}}>{Object.entries(paperModes).map(([value,label])=><option value={value}>{label}</option>)}</select></Field>
+    return <div class="ef-generate"><div class="ef-filters ef-generate-grid"><Field label="组卷类型"><select value={mode} onChange={e=>{const value=e.currentTarget.value as PaperConfig['mode'];setMode(value);setAllQuestions(false);setBatch('');setOriginalKey('');if(value==='mixed'&&count<2)setCount(2);setAiCount(Math.max(1,Math.floor(Math.max(2,count)/2)));}}>{Object.entries(paperModes).map(([value,label])=><option value={value}>{label}</option>)}</select></Field>
         <Field label="科目"><select value={subject} onChange={e=>{const next=exam.subjects.find(s=>s.id===e.currentTarget.value)!;const kind=subjectType(next.name,next.questionTypes);setSubject(next.id);setBatch('');setCount(kind==='essay'?(mode==='mixed'?2:1):kind==='short_answer'?3:10);setAiCount(1);setMinutes(next.defaultDurationMinutes);}}>{exam.subjects.map(s=><option value={s.id}>{s.name}</option>)}</select></Field>
-        <div class="ef-count-field"><Field label="题目数量"><input type="number" min={mode==='mixed'?2:1} max={allQuestions?undefined:100} disabled={allQuestions} value={allQuestions?available:count} onInput={e=>setCount(Number(e.currentTarget.value))}/></Field>
-            {mode==='real'&&<label class="ef-option"><input type="checkbox" checked={allQuestions} onChange={e=>setAllQuestions(e.currentTarget.checked)}/>全部题目（{available}）</label>}</div>
-        {mode!=='ai'&&<Field label="真题批次"><select value={batch} onChange={e=>setBatch(e.currentTarget.value)}><option value="">全部批次</option>{batches.map(value=><option value={value}>{value}</option>)}</select></Field>}
+        {mode!=='original'&&<div class="ef-count-field"><Field label="题目数量"><input type="number" min={mode==='mixed'?2:1} max={allQuestions?undefined:100} disabled={allQuestions} value={allQuestions?available:count} onInput={e=>setCount(Number(e.currentTarget.value))}/></Field>
+            {mode==='real'&&<label class="ef-option"><input type="checkbox" checked={allQuestions} onChange={e=>setAllQuestions(e.currentTarget.checked)}/>全部题目（{available}）</label>}</div>}
+        {mode!=='ai'&&<Field label="真题批次"><select value={batch} onChange={e=>{setBatch(e.currentTarget.value);setOriginalKey('');}}><option value="">{mode==='original'?'请选择批次':'全部批次'}</option>{batches.map(value=><option value={value}>{value}</option>)}</select></Field>}
+        {mode==='original'&&<><Field label="具体原卷"><select value={original?.paperName?originalKey:''} onChange={e=>setOriginalKey(e.currentTarget.value)}><option value="">请选择一套原卷</option>{originals.map(ref=><option value={originalPaperKey(ref)}>{ref.paperName}</option>)}</select></Field>
+            <Field label="原卷应有题数（按原资料核对）"><input type="number" min="1" step="1" disabled={!original} value={expectedCount} onInput={e=>setExpectedCount(e.currentTarget.value)}/></Field>
+            <button disabled={!original||!Number.isSafeInteger(Number(expectedCount))||Number(expectedCount)<1} onClick={()=>run(async()=>{if(!original)throw new Error('请先选择具体原卷');await p.repo.saveOriginalPaper({...original,expectedQuestionCount:Number(expectedCount)});})}>保存原卷题数</button></>}
         {mode==='mixed'&&<Field label="其中 AI 题目数量"><input type="number" min="1" max={count-1} value={aiCount} onInput={e=>setAiCount(Number(e.currentTarget.value))}/></Field>}
         <Field label="考试时长（分钟）"><input type="number" min="1" value={minutes} onInput={e=>setMinutes(Number(e.currentTarget.value))}/></Field></div>
         <p class="ef-meta">{typeNames[type]}{mode==='real'?` · 可用 ${available} 题`:''}</p>
-        {mode!=='real'&&<Field label="AI 出题要求"><textarea value={instruction} placeholder="考查范围、难度、主题" onInput={e=>setInstruction(e.currentTarget.value)}/></Field>}
-        {mode!=='real'&&<section class="ef-learning-options"><label class="ef-option"><input type="checkbox" checked={focus} onChange={e=>setFocus(e.currentTarget.checked)}/>包含易错重点知识点</label>
+        {mode==='original'&&<><p>完整收入一套原卷，按原题号排序，保留选项顺序。暂支持连续整数题号的客观题科目。</p>
+            {!!incomplete&&<p role="status">当前科目有 {incomplete} 道真题缺少年份、明确批次或原卷名称，请到题库补齐；不会自动猜测归属。</p>}
+            {!savedOriginal&&<p role="status">请选择批次和具体原卷，核对并保存应有题数后再生成。</p>}
+            {savedOriginal&&<p role="status">已保存应有题数：{savedOriginal.expectedQuestionCount}；生成时使用此记录。</p>}
+            {originalError&&<pre class="ef-error" role="alert">{originalError}</pre>}</>}
+        {hasAi&&<Field label="AI 出题要求"><textarea value={instruction} placeholder="考查范围、难度、主题" onInput={e=>setInstruction(e.currentTarget.value)}/></Field>}
+        {hasAi&&<section class="ef-learning-options"><label class="ef-option"><input type="checkbox" checked={focus} onChange={e=>setFocus(e.currentTarget.checked)}/>包含易错重点知识点</label>
             {focus&&<><Field label={`重点题数量（本次 AI 共 ${aiTotal} 题）`}><input type="number" min="1" max={aiTotal} value={focusTotal} onInput={e=>setFocusCount(Number(e.currentTarget.value))}/></Field>
                 {!stats.length&&<p>暂无已保存知识点。</p>}{stats.map(s=><label class="ef-option" key={s.point.id}><input type="checkbox" checked={selectedPoints.includes(s.point.id)} onChange={e=>setPointIds(e.currentTarget.checked?[...selectedPoints,s.point.id]:selectedPoints.filter(id=>id!==s.point.id))}/>{s.point.name} · {s.mastered?'达到掌握标准':'需加强/待验证'}</label>)}
                 {selectedPoints.length>focusTotal&&<p role="alert">重点题量不足以覆盖 {selectedPoints.length} 个知识点，请缩减选择或增加题量。</p>}
             </>}
             <details><summary>参考笔记</summary><p>{p.settings.knowledgeFolder}</p>{noteError&&<p role="alert">{noteError}</p>}{notes.map(n=><label class="ef-option" key={n.path}><input type="checkbox" checked={referencePaths.includes(n.path)} onChange={e=>setReferencePaths(e.currentTarget.checked?[...referencePaths,n.path]:referencePaths.filter(path=>path!==n.path))}/>{n.path}</label>)}</details>
         </section>}
-        <div class="ef-actions"><button onClick={()=>run(async()=>{const year=batch.match(/^\d{4}/)?.[0],session=batch.replace(/^\d{4}|^未知/,'');const config:PaperConfig={examId:exam.id,subjectIds:[subject],mode,allQuestions:mode==='real'&&allQuestions,questionCounts:{[type]:allQuestions?available:count},durationMinutes:minutes,excludeRecentPapers:0,allowRepeatWithinPaper:false,aiQuestionCount:mode==='mixed'?aiCount:undefined,instruction,examYears:year?[Number(year)]:[],examSessions:batch?[session]:[],includeFocusKnowledge:mode!=='real'&&focus,focusQuestionCount:focusTotal,focusKnowledgePointIds:selectedPoints,referenceNotePaths:referencePaths};const paper=await p.generateExamPaper(config);if(await confirm(p.app,'试卷已保存',`${paper.title}，${paper.items.length} 题，${paper.totalPoints} 分，${paper.durationMinutes} 分钟。现在开始作答？`)){await p.service.begin(paper);go('exam');}})}>生成并预览</button><button onClick={()=>go('history')}>查看试卷历史</button></div>
+        <div class="ef-actions"><button disabled={mode==='original'&&(!savedOriginal||!!originalError||Number(expectedCount)!==savedOriginal.expectedQuestionCount)} onClick={()=>run(async()=>{const year=batch.match(/^\d{4}/)?.[0],session=batch.replace(/^\d{4}|^未知/,'');const config:PaperConfig={examId:exam.id,subjectIds:[subject],mode,originalPaper:mode==='original'?savedOriginal:undefined,allQuestions:mode==='original'||(mode==='real'&&allQuestions),questionCounts:{[type]:allQuestions?available:count},durationMinutes:minutes,excludeRecentPapers:0,allowRepeatWithinPaper:false,aiQuestionCount:mode==='mixed'?aiCount:undefined,instruction,examYears:year?[Number(year)]:[],examSessions:batch?[session]:[],includeFocusKnowledge:hasAi&&focus,focusQuestionCount:focusTotal,focusKnowledgePointIds:selectedPoints,referenceNotePaths:referencePaths};const paper=await p.generateExamPaper(config);if(await confirm(p.app,'试卷已保存',`${paper.title}，${paper.items.length} 题，${paper.totalPoints} 分，${paper.durationMinutes} 分钟。现在开始作答？`)){await p.service.begin(paper);go('exam');}})}>生成并预览</button><button onClick={()=>go('history')}>查看试卷历史</button></div>
     </div>;
 }
 function AnswerInput({p,q,value,onChange}:{p:ExamFlowPlugin;q:Question;value:UserAnswer|null;onChange:(value:UserAnswer)=>void}){
