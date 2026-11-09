@@ -29,32 +29,41 @@ export function realBatchQuestions(config:Pick<PaperConfig,'examId'|'subjectIds'
             &&(!config.examSessions?.length||config.examSessions.includes(examSession(q.source)))));
 }
 
+function questionNumberParts(value?:string):bigint[]|undefined {
+    const text=value?.trim()??'';
+    return /^\d+(?:-\d+)*$/.test(text)?text.split('-').map(part=>BigInt(part)):undefined;
+}
+
+/** 数字段逐级比较；同号及无法解析的题号分别保持题库原相对顺序。 */
+function sortByQuestionNumber(questions:Question[]):Question[] {
+    return questions.map((q,index)=>({q,index,parts:questionNumberParts(q.source.questionNo)})).sort((a,b)=>{
+        if(!a.parts||!b.parts)return a.parts?-1:b.parts?1:a.index-b.index;
+        for(let i=0;i<Math.min(a.parts.length,b.parts.length);i++){
+            const left=a.parts[i]!,right=b.parts[i]!;
+            if(left!==right)return left<right?-1:1;
+        }
+        return a.parts.length-b.parts.length||a.index-b.index;
+    }).map(item=>item.q);
+}
+
 export function orderedRealQuestions(config:PaperConfig,exam:ExamConfig,questions:Question[]) {
     const subject=exam.subjects.find(s=>s.id===config.subjectIds[0]);
     if(config.examId!==exam.id||config.subjectIds.length!==1||!subject)throw new Error('请选择一个有效考试和科目');
     if(!isOrderedRealPaper(config))throw new Error('保序组卷需要选择真题、具体批次并勾选全部题目');
     if(!Number.isFinite(config.durationMinutes)||config.durationMinutes<=0)throw new Error('时长必须大于零');
-    if(subject.name.includes('案例')||subject.name.includes('论文')||subject.questionTypes.some(t=>['case_analysis','short_answer','essay'].includes(t)))throw new Error('指定批次全部题目保序暂仅支持连续整数题号的客观题科目');
+    if(subject.name.includes('案例')||subject.name.includes('论文')||subject.questionTypes.some(t=>['case_analysis','short_answer','essay'].includes(t)))throw new Error('指定批次全部题目保序暂仅支持客观题科目');
     const pool=realBatchQuestions(config,questions);
     if(!pool.length)throw new Error('当前范围没有可用真题');
-    const issues:string[]=[],numbers=new Map<number,Question>(),ids=new Set<string>();
+    const issues:string[]=[],ids=new Set<string>();
     for(const q of pool){
         const label=`题目 ${q.source.questionNo??'未编号'}（${q.id}）`;
         if(ids.has(q.id))issues.push(`${label}：题目 ID 重复`);ids.add(q.id);
         if(!['single_choice','multiple_choice','true_false','fill_blank'].includes(q.type)||!subject.questionTypes.includes(q.type))issues.push(`${label}：不支持的题型`);
         if(q.reviewStatus!=='approved')issues.push(`${label}：尚未审核通过`);
         if(q.duplicateOf)issues.push(`${label}：请先核对并处理重复标记`);
-        const text=q.source.questionNo?.trim()??'',no=Number(text);
-        if(!/^\d+$/.test(text)||!Number.isSafeInteger(no)||no<1){issues.push(`${label}：原题号须为正整数`);continue;}
-        if(numbers.has(no))issues.push(`原题号 ${no} 重复：${numbers.get(no)!.id}、${q.id}`);else numbers.set(no,q);
     }
-    // 只检查现有题号之间的缺口，不推断原卷总题数或末尾缺题。
-    const sorted=[...numbers.keys()].sort((a,b)=>a-b),missing:string[]=[];
-    let next=1;
-    for(const no of sorted){if(no>next)missing.push(no-next===1?String(next):`${next}～${no-1}`);next=no+1;}
-    if(missing.length)issues.push(`缺少原题号：${missing.join('、')}`);
     if(issues.length)throw new Error(`批次题目无法保序组卷，请先修复：\n${issues.join('\n')}`);
-    return {subject,questions:[...numbers.entries()].sort(([a],[b])=>a-b).map(([,q])=>q)};
+    return {subject,questions:sortByQuestionNumber(pool)};
 }
 
 export function buildOrderedRealPaper(config:PaperConfig,exam:ExamConfig,questions:Question[]):Paper {

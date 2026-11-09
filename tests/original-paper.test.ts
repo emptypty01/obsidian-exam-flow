@@ -38,20 +38,61 @@ test('以界面现有批次为一套卷，不按名称和原始细批次另行�
     expect(buildCorePaper(config,seedExam,[second,...extras,first]).items.map(i=>i.questionId)).toEqual([first.id,second.id]);
 });
 
-test.each([
-    ['缺少原题号',undefined,'原题号须为正整数'],['字母题号','A1','原题号须为正整数'],['小题号','1-1','原题号须为正整数'],
-    ['零题号','0','原题号须为正整数'],['负题号','-1','原题号须为正整数'],['小数题号','1.5','原题号须为正整数'],
-    ['重复题号','01','原题号 1 重复']
-])('%s 阻止保序组卷',(_name,no,message)=>{
-    const second=real(2);second.source.questionNo=no;
-    expect(()=>buildCorePaper(config,seedExam,[real(1),second])).toThrow(message);
+test.each([undefined,'','A1','第20题','-1','1.5','0','1-1','01'])('题号 %s 均可收入且不改写原值',no=>{
+    const first=real(1),second=real(2);second.source.questionNo=no;
+    const paper=buildCorePaper(config,seedExam,[first,second]);
+    expect(paper.items).toHaveLength(2);
+    expect(paper.items.find(i=>i.questionId===second.id)!.snapshot.source.questionNo).toBe(no);
+    expect(second.source.questionNo).toBe(no);
 });
 
-test('中间或开头缺题阻断，取消应有题数后不能判断末尾缺题',()=>{
-    expect(()=>buildCorePaper(config,seedExam,pool().filter(q=>q.source.questionNo!=='32'))).toThrow('缺少原题号：32');
-    expect(()=>buildCorePaper(config,seedExam,[real(2)])).toThrow('缺少原题号：1');
+test('分段数值排序、重复号全量保留，同号与无效题号按题库相对顺序稳定排列',()=>{
+    const numbers=['A1','20-10','7','20-2',undefined,'20','07','20-1','19','','第20题','21','20-01','20-1-2',' 020-02 '];
+    const questions=numbers.map((no,i)=>{const q=real(i+1);q.source.questionNo=no;return q;});
+    const paper=buildCorePaper(config,seedExam,questions),ordered=[2,6,8,5,7,12,13,3,14,1,11,0,4,9,10];
+    expect(paper.items.map(i=>i.questionId)).toEqual(ordered.map(i=>questions[i]!.id));
+    expect(paper.items).toHaveLength(questions.length);expect(paper.totalPoints).toBe(questions.length);
+    expect(paper.items.map(i=>i.index)).toEqual(questions.map((_,i)=>i));
+    expect(paper.config.questionCounts.single_choice).toBe(questions.length);
+    expect(questions.map(q=>q.source.questionNo)).toEqual(numbers);
+    expect(buildCorePaper({...config,seed:900},seedExam,questions).items.map(i=>i.questionId)).toEqual(paper.items.map(i=>i.questionId));
+});
+
+test('大整数题号仍准确排序，避免数值精度损失改变先后',()=>{
+    const values=['9007199254740993-10','9007199254740992','9007199254740993-2','9007199254740993'];
+    const questions=values.map((no,i)=>{const q=real(i+1);q.source.questionNo=no;return q;});
+    expect(buildCorePaper(config,seedExam,questions).items.map(i=>i.snapshot.source.questionNo)).toEqual([values[1],values[3],values[2],values[0]]);
+});
+
+test('开头、中间和末尾缺题均可生成；仅有分段题号也可生成，空题池仍拒绝',()=>{
+    expect(buildCorePaper(config,seedExam,pool().filter(q=>q.source.questionNo!=='32')).items).toHaveLength(74);
+    expect(buildCorePaper(config,seedExam,[real(2)]).items).toHaveLength(1);
     expect(buildCorePaper({...config,originalPaper:definition},seedExam,pool().filter(q=>Number(q.source.questionNo)<=70)).items).toHaveLength(70);
+    const second=real(2),first=real(1);second.source.questionNo='42-2';first.source.questionNo='42-1';
+    expect(buildCorePaper(config,seedExam,[second,first]).items.map(i=>i.snapshot.source.questionNo)).toEqual(['42-1','42-2']);
     expect(()=>buildCorePaper(config,seedExam,[])).toThrow('没有可用真题');
+});
+
+test('截图所示分段、重号和缺号同时存在时完整生成，保留全部题目',()=>{
+    const values=['43','20-2','7','42-2','33','8','20-1','43','42-1','21','7','33','8','21','56'];
+    const questions=values.map((no,i)=>{const q=real(i+1);q.source.questionNo=no;return q;});
+    const paper=buildCorePaper(config,seedExam,questions);
+    expect(paper.items.map(i=>i.snapshot.source.questionNo)).toEqual(['7','7','8','8','20-1','20-2','21','21','33','33','42-1','42-2','43','43','56']);
+    expect(new Set(paper.items.map(i=>i.questionId)).size).toBe(questions.length);
+});
+
+test('同题号不同ID独立作答、评分和重载；同ID仍拒绝',async()=>{
+    const first=real(1),second=real(2);second.source.questionNo='1';
+    expect(()=>buildCorePaper(config,seedExam,[first,{...second,id:first.id}])).toThrow('题目 ID 重复');
+    const adapter=memoryAdapter(),repo=new Repository(new Storage(adapter,'one'),'ExamFlow');await repo.load();
+    const bank=repo.banks.find(b=>b.subjectId===definition.subjectId)!;await repo.saveBank({...bank,questions:[second,first]});
+    const service=new ExamService(repo,()=>{},()=>{}),paper=await service.generateCore(config);await service.begin(paper);
+    service.answer(second.id,{kind:'single_choice',optionKey:'A'});service.answer(first.id,{kind:'single_choice',optionKey:'B'});await service.flush();await service.finish();
+    expect(Object.keys(service.current!.answers)).toHaveLength(2);expect(service.current!.score!.perQuestion).toHaveLength(2);
+    expect(service.current!.score!.earnedPoints).toBe(1);expect(paper.totalPoints).toBe(2);
+    const loaded=new Repository(new Storage(adapter,'two'),'ExamFlow');await loaded.load();
+    expect(loaded.papers[0]!.items.map(i=>i.questionId)).toEqual([second.id,first.id]);
+    expect(Object.keys(loaded.attempts[0]!.answers)).toHaveLength(2);
 });
 
 test('未审核、重复标记与异常题型都须阻断，不能静默排除',()=>{

@@ -51,14 +51,31 @@ try{
     await page.evaluate(async()=>{const p=window.testPlugin;await p.repo.removeQuestion('q_order_75');p.notify();});
     await expect(generate).toBeEnabled();await expect(page.getByLabel('题目数量',{exact:true})).toHaveValue('74');
     await page.evaluate(async()=>{const p=window.testPlugin;await p.repo.removeQuestion('q_order_32');p.notify();});
-    await expect(page.getByRole('alert')).toContainText('缺少原题号：32');await expect(generate).toBeDisabled();
+    await expect(generate).toBeEnabled();
+    await page.evaluate(async()=>{
+        const p=window.testPlugin,bank=p.repo.banks.find(b=>b.subjectId==='subj_comprehensive');
+        const replacements={'20':'20-1','21':'20-2','42':'42-1','43':'42-2','1':undefined,'2':'A1','3':''};
+        const questions=bank.questions.map(q=>Object.hasOwn(replacements,q.source.questionNo)?{...q,source:{...q.source,questionNo:replacements[q.source.questionNo]}}:q);
+        const seven=questions.find(q=>q.source.questionNo==='7');questions.push({...structuredClone(seven),id:'q_order_duplicate_7'});
+        await p.repo.saveBank({...bank,questions});p.notify();
+    });
+    await expect(generate).toBeEnabled();await expect(page.getByLabel('题目数量',{exact:true})).toHaveValue('74');
+    await generate.click();await expect(page.locator('.modal h2')).toHaveText('试卷已保存');
+    await page.locator('.modal').getByRole('button',{name:'取消',exact:true}).click();
+    const tolerant=await page.evaluate(()=>window.testPlugin.repo.papers.at(-1).items.map(i=>({id:i.questionId,no:i.snapshot.source.questionNo})));
+    expect(tolerant).toHaveLength(74);
+    expect(tolerant.filter(i=>i.no==='7').map(i=>i.id)).toEqual(['q_order_7','q_order_duplicate_7']);
+    expect(tolerant.filter(i=>['20-1','20-2','42-1','42-2'].includes(i.no)).map(i=>i.no)).toEqual(['20-1','20-2','42-1','42-2']);
+    expect(tolerant.slice(-3).map(i=>i.id)).toEqual(['q_order_3','q_order_2','q_order_1']);
+    await page.evaluate(async()=>{const p=window.testPlugin,q=p.repo.questions.find(q=>q.id==='q_order_7');await p.repo.saveQuestion({...q,reviewStatus:'draft',duplicateOf:'q_order_duplicate_7'});p.notify();});
+    await expect(page.getByRole('alert')).toContainText('尚未审核通过');await expect(page.getByRole('alert')).toContainText('处理重复标记');await expect(generate).toBeDisabled();
     await page.setViewportSize({width:420,height:850});await page.screenshot({path:output+'/original-mobile-error.png',fullPage:true});
     expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
     await page.getByLabel('真题批次',{exact:true}).selectOption('');
     await expect(page.getByText(/已按所选真题批次启用原序组卷/)).toHaveCount(0);await expect(generate).toBeEnabled();
     await all.uncheck();await expect(page.getByLabel('题目数量',{exact:true})).toBeEnabled();
     expect(errors).toEqual([]);
-    console.log('通过：仅三种组卷类型、无原卷配置、真题指定批次全部75题自动保序、选项不变、无AI、历史和作答、中间缺题阻断、末尾不推断、全部批次及抽题兼容、移动端无溢出。');
+    console.log('通过：仅三种组卷类型、无原卷配置、真题指定批次全部75题自动保序、选项不变、无AI、历史和作答、断号重号分段空号兼容、同号稳定保留、未审核与重复标记仍阻断、全部批次及抽题兼容、移动端无溢出。');
 }finally{
     await browser?.close();await new Promise(resolve=>server.close(resolve));
 }
