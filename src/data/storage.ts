@@ -3,10 +3,13 @@ import {FlowError,hash,id} from '../core';
 export interface Adapter {
     exists(path:string):Promise<boolean>;
     read(path:string):Promise<string>;
+    readBinary?(path:string):Promise<ArrayBuffer>;
     write(path:string,data:string):Promise<void>;
     process?(path:string,fn:(data:string)=>string):Promise<string>;
     rename(from:string,to:string):Promise<void>;
     remove(path:string):Promise<void>;
+    rmdir?(path:string,recursive:boolean):Promise<void>;
+    stat?(path:string):Promise<{size:number;mtime:number}|null>;
     mkdir(path:string):Promise<void>;
     list(path:string):Promise<{files:string[];folders:string[]}>;
 }
@@ -86,5 +89,45 @@ export class Storage {
     async list(path:string):Promise<string[]> {
         if(!await this.adapter.exists(path)) return [];
         return (await this.adapter.list(path)).files;
+    }
+    async listFolders(path:string):Promise<string[]> {
+        if(!await this.adapter.exists(path)) return [];
+        return (await this.adapter.list(path)).folders;
+    }
+    /** 递归删除目录树，兼容未提供 rmdir 的内存适配器。 */
+    async removeTree(path:string):Promise<void> {
+        safePath(path);
+        if(!await this.adapter.exists(path)) return;
+        const listed = await this.adapter.list(path);
+        for (const subFolder of listed.folders) await this.removeTree(subFolder);
+        for (const file of listed.files) {
+            if (await this.adapter.exists(file)) await this.adapter.remove(file);
+        }
+        if (this.adapter.rmdir) {
+            try { await this.adapter.rmdir(path, true); } catch { /* 目录已由并发操作移除时忽略 */ }
+        }
+    }
+    /** 按时间/名称保留最新 maxKeep 个子目录，清理其余过期备份目录。 */
+    async pruneFolders(parentPath:string, maxKeep:number, predicate?:(folderPath:string)=>boolean):Promise<string[]> {
+        if (maxKeep <= 0) return [];
+        const folders = (await this.listFolders(parentPath)).filter(folder => !predicate || predicate(folder));
+        if (folders.length <= maxKeep) return [];
+
+        // 优先使用适配器 stat.mtime，缺失时回退按目录名倒序（含 ISO 时间戳前缀天然有序）。
+        const ranked = await Promise.all(folders.map(async folder => {
+            let mtime = 0;
+            if (this.adapter.stat) {
+                try { mtime = (await this.adapter.stat(folder))?.mtime ?? 0; } catch { mtime = 0; }
+            }
+            return { folder, mtime };
+        }));
+        ranked.sort((a, b) => (b.mtime !== a.mtime ? b.mtime - a.mtime : b.folder.localeCompare(a.folder)));
+
+        const removed: string[] = [];
+        for (const item of ranked.slice(maxKeep)) {
+            await this.removeTree(item.folder);
+            removed.push(item.folder);
+        }
+        return removed;
     }
 }

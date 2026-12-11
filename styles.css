@@ -102,3 +102,11 @@
     .ef-pagination { gap: 8px; }
     .ef-root .ef-pagination button { padding: 8px 10px; }
 }
+
+.ef-shortcut-hint { color: var(--text-muted); font-size: 13px; margin: 10px 0 0; }
+.ef-lightbox-backdrop { position: fixed; inset: 0; z-index: 9999; background: rgba(0, 0, 0, 0.86); display: flex; flex-direction: column; padding: 16px; }
+.ef-lightbox-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #fff; padding-bottom: 12px; flex-wrap: wrap; }
+.ef-lightbox-title { font-size: 14px; opacity: 0.9; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 50vw; }
+.ef-lightbox-toolbar button { min-height: 34px; padding: 4px 10px; }
+.ef-lightbox-stage { flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center; }
+.ef-lightbox-stage img { max-width: 92vw; max-height: 82vh; width: auto; height: auto; background: #fff; border-radius: 6px; transform-origin: center center; transition: transform 0.12s ease; }

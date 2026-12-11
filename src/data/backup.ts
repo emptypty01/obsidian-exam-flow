@@ -64,7 +64,15 @@ export async function restoreBundle(repo:Repository,raw:unknown,policy:'reject'|
 export async function writeBackup(repo:Repository,settings?:ExamFlowSettings):Promise<string>{
     const path=repo.path(`_backup/${now().replace(/[:.]/g,'-')}/bundle.json`),bundle=exportBundle(repo,settings);
     if(repo.loopData){bundle.knowledgeNotes=[];for(const point of repo.loopData.points){const text=await repo.storage.readText(point.path);if(text!==null)bundle.knowledgeNotes.push({path:point.path,text});}}
-    await repo.storage.writeJson(path,bundle);return path;
+    await repo.storage.writeJson(path,bundle);
+    const maxManual=settings?.backup.maxManualBackups??repo.backupRetention.maxManualBackups;
+    if(maxManual>0){
+        await repo.storage.pruneFolders(repo.path('_backup'),maxManual,folder=>{
+            const name=folder.split('/').at(-1)!;
+            return /^\d{4}-\d{2}-\d{2}T/.test(name);
+        }).catch(()=>{});
+    }
+    return path;
 }
 export async function recoverFile(repo:Repository,path:string):Promise<unknown|null>{
     const root=repo.path('_backup'),adapter=repo.storage.adapter;if(!await adapter.exists(root))return null;

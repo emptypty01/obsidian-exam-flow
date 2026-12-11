@@ -1,11 +1,11 @@
 import {RichContent} from './rich-content';
-import {useEffect,useRef,useState} from 'preact/hooks';
+import {useEffect,useMemo,useRef,useState} from 'preact/hooks';
 import type {ComponentChildren} from 'preact';
 import {Field,Empty,typeNames} from './fields';
 export {typeNames} from './fields';
 import type ExamFlowPlugin from '../main';
 import type {Attempt,Question,QuestionType,PaperConfig,UserAnswer} from '../types/domain';
-import {clone,round} from '../core';
+import {clone,localDate,round} from '../core';
 import {confirm,editJson,download} from './dialogs';
 import {answered} from '../domain/attempt';
 import {suggestGrade} from '../ai/tasks';
@@ -48,9 +48,20 @@ export function AppView({plugin:p}: {plugin:ExamFlowPlugin;revision?:number}){
 export interface Props{p:ExamFlowPlugin;go:(route:string)=>void;run:(task:()=>Promise<unknown>)=>void}
 function Home({p,go,run}:Props){
     const active=p.repo.attempts.filter(a=>a.status==='in_progress');
+    const unmasteredWrongCount=p.service.wrong.filter(w=>!w.mastered).length;
+    const today=localDate();
+    const dueReviewCount=Object.values(p.repo.state.progress).filter(item=>item.review.dueAt<=today).length;
+    const gradedAttempts=p.repo.attempts.filter(a=>a.status==='graded'&&a.score);
+    const avgAccuracy=gradedAttempts.length?round((gradedAttempts.reduce((sum,a)=>sum+a.score!.accuracy,0)/gradedAttempts.length)*100):null;
     return <><p>管理真题题库，生成真题、AI 或混合试卷；每次组卷都会保留历史。</p>
-        <div class="ef-metrics"><div><strong>{p.repo.questions.length}</strong>道题目</div><div><strong>{p.repo.papers.length}</strong>份试卷</div></div>
-        <div class="ef-actions"><button onClick={()=>go('bank')}>管理题库</button><button onClick={()=>go('generate')}>开始组卷</button><button onClick={()=>go('history')}>试卷历史</button></div>
+        <div class="ef-metrics">
+            <div><strong>{p.repo.questions.length}</strong>道题目</div>
+            <div><strong>{p.repo.papers.length}</strong>份试卷</div>
+            <div><strong>{unmasteredWrongCount}</strong>待攻克错题</div>
+            <div><strong>{dueReviewCount}</strong>到期复习点</div>
+            {avgAccuracy!==null&&<div><strong>{avgAccuracy}%</strong>历史平均正确率</div>}
+        </div>
+        <div class="ef-actions"><button onClick={()=>go('bank')}>管理题库</button><button onClick={()=>go('generate')}>开始组卷</button><button onClick={()=>go('wrong')}>错题中心{unmasteredWrongCount?`（${unmasteredWrongCount}）`:''}</button><button onClick={()=>go('history')}>试卷历史</button></div>
         <h3>继续考试</h3>{active.length?active.map(a=><article><b>{a.paperTitle}</b><p>截止：{new Date(a.deadlineAt).toLocaleString()}</p><button onClick={()=>run(async()=>{await p.service.resume(a);go(p.service.current?.status==='in_progress'?'exam':'report');})}>继续</button><button onClick={()=>run(async()=>{if(await confirm(p.app,'放弃考试','此操作会结束本次答卷。'))await p.service.abandon(a);})}>放弃</button></article>):<Empty>没有进行中的考试。</Empty>}
     </>;
 }
@@ -61,22 +72,42 @@ function advancedQuestion(p:ExamFlowPlugin,q:Question,save:(value:Question)=>Pro
     });
 }
 function Bank({p,run}:Props){
-    const [text,setText]=useState(''),[subject,setSubject]=useState(''),[year,setYear]=useState(''),[page,setPage]=useState(0),[editing,setEditing]=useState<Question|null>(null),[saved,setSaved]=useState('');
+    const [text,setText]=useState(''),[subject,setSubject]=useState(''),[year,setYear]=useState(''),[feature,setFeature]=useState(''),[reviewStatus,setReviewStatus]=useState(''),[page,setPage]=useState(0),[editing,setEditing]=useState<Question|null>(null),[saved,setSaved]=useState('');
     const editTrigger=useRef<HTMLElement|null>(null);
-    const years=[...new Set(p.repo.questions.filter(q=>q.source.type==='real_exam'&&q.source.examYear!==undefined).map(q=>q.source.examYear!))].sort((a,b)=>b-a);
-    const questions=p.repo.questions.filter(q=>(!subject||q.subjectId===subject)&&(!year||(year==='ai_generated'?q.source.type==='ai_generated':q.source.type==='real_exam'&&(year==='unknown'?q.source.examYear===undefined:q.source.examYear===Number(year))))&&`${q.stem} ${q.tags.join(' ')}`.toLowerCase().includes(text.toLowerCase()));
-    const pages=Math.max(1,Math.ceil(questions.length/50)),current=Math.min(page,pages-1);
+    const allQuestions=p.repo.questions;
+    const wrongIdSet=useMemo(()=>new Set(p.service.wrong.filter(w=>!w.mastered).map(w=>w.questionId)),[p.repo.attempts,p.repo.papers,p.repo.state.wrong]);
+    const years=useMemo(()=>[...new Set(allQuestions.filter(q=>q.source.type==='real_exam'&&q.source.examYear!==undefined).map(q=>q.source.examYear!))].sort((a,b)=>b-a),[allQuestions]);
+    const hasQuestionImage=(q:Question)=>q.stem.includes('![')||(q.options?.some(o=>o.text.includes('!['))??false)||(q.explanation?.includes('![')??false);
+    const questions=useMemo(()=>{
+        const needle=text.trim().toLowerCase();
+        return allQuestions.filter(q=>
+            (!subject||q.subjectId===subject)&&
+            (!year||(year==='ai_generated'?q.source.type==='ai_generated':q.source.type==='real_exam'&&(year==='unknown'?q.source.examYear===undefined:q.source.examYear===Number(year))))&&
+            (!reviewStatus||q.reviewStatus===reviewStatus)&&
+            (!feature||(feature==='with_image'?hasQuestionImage(q):feature==='ai_answer'?hasAiAnswer(q):feature==='wrong'?wrongIdSet.has(q.id):true))&&
+            (!needle||`${q.stem} ${q.tags.join(' ')} ${q.source.questionNo??''}`.toLowerCase().includes(needle))
+        );
+    },[allQuestions,subject,year,reviewStatus,feature,text,wrongIdSet]);
+    const pageSize=Math.max(1,p.settings.ui.pageSize||50);
+    const pages=Math.max(1,Math.ceil(questions.length/pageSize)),current=Math.min(page,pages-1);
     const edit=(q:Question)=>{editTrigger.current=document.activeElement instanceof HTMLElement?document.activeElement:null;setSaved('');setEditing(clone(q));};
     const close=()=>{setEditing(null);requestAnimationFrame(()=>editTrigger.current?.focus());};
     const editor=(q:Question)=><QuestionEditor key={q.id} question={q} p={p} close={close} saved={()=>{setSaved('题目已保存');close();}}/>;
     const resetPage=()=>{setPage(0);setEditing(null);};
+    const hasActiveFilter=Boolean(text||subject||year||feature||reviewStatus);
     return <>
-        <div class="ef-filters"><Field label="搜索"><input placeholder="题干或标签" value={text} onInput={e=>{setText(e.currentTarget.value);resetPage();}}/></Field><Field label="科目"><select value={subject} onChange={e=>{setSubject(e.currentTarget.value);resetPage();}}><option value="">全部科目</option>{p.repo.exams.flatMap(e=>e.subjects).map(s=><option value={s.id}>{s.name}</option>)}</select></Field><Field label="真题年份"><select value={year} onChange={e=>{setYear(e.currentTarget.value);resetPage();}}><option value="">全部年份</option>{years.map(y=><option value={String(y)}>{y} 年</option>)}<option value="unknown">未标注年份的真题</option><option value="ai_generated">AI出题</option></select></Field></div>
+        <div class="ef-filters">
+            <Field label="搜索"><input placeholder="题干、题号或标签" value={text} onInput={e=>{setText(e.currentTarget.value);resetPage();}}/></Field>
+            <Field label="科目"><select value={subject} onChange={e=>{setSubject(e.currentTarget.value);resetPage();}}><option value="">全部科目</option>{p.repo.exams.flatMap(e=>e.subjects).map(s=><option value={s.id}>{s.name}</option>)}</select></Field>
+            <Field label="真题年份"><select value={year} onChange={e=>{setYear(e.currentTarget.value);resetPage();}}><option value="">全部年份</option>{years.map(y=><option value={String(y)}>{y} 年</option>)}<option value="unknown">未标注年份的真题</option><option value="ai_generated">AI出题</option></select></Field>
+            <Field label="属性筛选"><select value={feature} onChange={e=>{setFeature(e.currentTarget.value);resetPage();}}><option value="">全部题目</option><option value="with_image">含图片题目</option><option value="ai_answer">AI 补答 / 生成</option><option value="wrong">待攻克错题</option></select></Field>
+            <Field label="审核状态"><select value={reviewStatus} onChange={e=>{setReviewStatus(e.currentTarget.value);resetPage();}}><option value="">全部状态</option>{(['approved','pending_review','draft','rejected'] as const).map(st=><option value={st}>{statusNames[st]}</option>)}</select></Field>
+        </div>
         {saved&&<p role="status">{saved}</p>}
-        <p>{questions.length} 道，第 {current+1} / {pages} 页</p>
+        <div class="ef-row"><span>共 {questions.length} 道，第 {current+1} / {pages} 页</span>{hasActiveFilter&&<button type="button" onClick={()=>{setText('');setSubject('');setYear('');setFeature('');setReviewStatus('');resetPage();}}>重置筛选</button>}</div>
         {!questions.length&&<Empty>没有匹配题目。</Empty>}
-        {questions.slice(current*50,current*50+50).map(q=><article key={q.id} class="ef-bank-question">
-            <div class="ef-question-row"><div><p class="ef-stem" title={q.stem}>{q.stem}</p><small>{q.source.type==='real_exam'?`${q.source.examYear??'年份未知'}${examSession(q.source)} · 真题`:'非真题'}</small>{(q.stem.includes('![')||q.options?.some(o=>o.text.includes('![')))&&<details><summary>查看题目图片</summary><RichContent app={p.app} text={q.stem}/>{q.options?.map(o=><p>{o.key}. <RichContent app={p.app} text={o.text}/></p>)}</details>}</div>
+        {questions.slice(current*pageSize,current*pageSize+pageSize).map(q=><article key={q.id} class="ef-bank-question">
+            <div class="ef-question-row"><div><p class="ef-stem" title={q.stem}>{q.stem}</p><small>{q.source.type==='real_exam'?`${q.source.examYear??'年份未知'}${examSession(q.source)} · 真题`:'非真题'}{hasAiAnswer(q)?' · AI答案':''}{wrongIdSet.has(q.id)?' · 错题':''}</small>{(q.stem.includes('![')||q.options?.some(o=>o.text.includes('![')))&&<details><summary>查看题目图片</summary><RichContent app={p.app} text={q.stem}/>{q.options?.map(o=><p>{o.key}. <RichContent app={p.app} text={o.text}/></p>)}</details>}</div>
                 <div class="ef-actions"><button aria-expanded={editing?.id===q.id} onClick={()=>edit(q)}>编辑</button><button onClick={()=>run(async()=>{if(await confirm(p.app,'删除题目','仅删除题库题目，已生成的试卷快照不受影响。')){await p.repo.removeQuestion(q.id);setEditing(null);setSaved('题目已删除');}})}>删除</button><button onClick={()=>advancedQuestion(p,q,async value=>{await p.repo.saveQuestion(value);setSaved('题目已保存');p.notify();})}>高级字段</button></div>
             </div>{editing?.id===q.id&&editor(editing)}
         </article>)}
@@ -175,6 +206,55 @@ function Exam({p,go,run,immersive,toggleImmersive,feedback}:Props&{immersive:boo
         doc.addEventListener('fullscreenchange',changed);changed();
         return()=>{doc.removeEventListener('fullscreenchange',changed);if(doc.fullscreenElement===element)void doc.exitFullscreen().catch(p.error);};
     },[a?.id,a?.status,!!paper]);
+    // 考试快捷键：非输入焦点状态下支持左右切题、单选/判断快捷作答与 M 标记疑问。
+    useEffect(()=>{
+        if(!a||!paper||a.status!=='in_progress')return;
+        const onKeyDown=(event:KeyboardEvent)=>{
+            if(event.ctrlKey||event.metaKey||event.altKey)return;
+            if(document.querySelector('.ef-lightbox-backdrop'))return;
+            const target=event.target as HTMLElement|null;
+            if(target&&(['INPUT','TEXTAREA','SELECT'].includes(target.tagName)||target.isContentEditable))return;
+            const currentIdx=a.activeQuestionIndex,currentItem=paper.items[currentIdx];
+            if(!currentItem)return;
+            const question=currentItem.snapshot;
+            const key=event.key;
+            if(key==='ArrowLeft'&&currentIdx>0){
+                event.preventDefault();
+                run(async()=>{await p.service.flush();a.activeQuestionIndex=currentIdx-1;await p.service.flush();setEntered(Date.now());p.notify();});
+                return;
+            }
+            if(key==='ArrowRight'&&currentIdx<paper.items.length-1){
+                event.preventDefault();
+                run(async()=>{await p.service.flush();a.activeQuestionIndex=currentIdx+1;await p.service.flush();setEntered(Date.now());p.notify();});
+                return;
+            }
+            if(key.toLowerCase()==='m'){
+                event.preventDefault();
+                if(!a.answers[question.id])p.service.answer(question.id,null);
+                const rec=p.service.current?.answers[question.id];
+                if(rec){rec.flagged=!rec.flagged;p.run(()=>p.service.flush());}
+                return;
+            }
+            if(question.type==='single_choice'&&question.options?.length){
+                const upper=key.toUpperCase();
+                const optionByKey=question.options.find(o=>o.key.toUpperCase()===upper);
+                const digitIdx=/^[1-9]$/.test(key)?Number(key)-1:-1;
+                const chosen=optionByKey??(digitIdx>=0?question.options[digitIdx]:undefined);
+                if(chosen){
+                    event.preventDefault();
+                    const at=Date.now();p.service.answer(question.id,{kind:'single_choice',optionKey:chosen.key},(at-entered)/1000);setEntered(at);
+                }
+            }else if(question.type==='true_false'){
+                const lower=key.toLowerCase();
+                if(lower==='t'||key==='1'||lower==='f'||key==='2'){
+                    event.preventDefault();
+                    const at=Date.now();p.service.answer(question.id,{kind:'true_false',value:lower==='t'||key==='1'},(at-entered)/1000);setEntered(at);
+                }
+            }
+        };
+        window.addEventListener('keydown',onKeyDown);
+        return()=>window.removeEventListener('keydown',onKeyDown);
+    },[a?.id,a?.status,a?.activeQuestionIndex,paper?.id,entered]);
     if(!a||!paper)return <>{feedback}<Empty>先组卷或在首页继续考试。</Empty></>;
     if(a.status!=='in_progress')return <>{feedback}<p>本次作答已结束，答案已锁定。</p><button onClick={()=>go('report')}>查看报告</button></>;
     const index=a.activeQuestionIndex,item=paper.items[index]!,q=item.snapshot,record=a.answers[q.id],remaining=Math.max(0,Math.ceil((Date.parse(a.deadlineAt)-Date.now())/1000));
@@ -195,6 +275,7 @@ function Exam({p,go,run,immersive,toggleImmersive,feedback}:Props&{immersive:boo
         <div class="ef-stem"><RichContent app={p.app} text={q.stem}/></div><AnswerInput key={q.id} p={p} q={q} value={record?.answer??null} onChange={change} hidePoints={immersive}/>
         <div class="ef-actions"><button onClick={()=>{if(!record)p.service.answer(q.id,null);const r=p.service.current!.answers[q.id];if(r){r.flagged=!r.flagged;p.run(()=>p.service.flush());}}}>{record?.flagged?'取消标记':'标记疑问'}</button><button disabled={index===0} onClick={()=>move(index-1)}>上一题</button><button disabled={index===paper.items.length-1} onClick={()=>move(index+1)}>下一题</button>
             {(!immersive||p.service.saveState==='failed')&&<span role={p.service.saveState==='failed'?'alert':'status'}>{p.service.saveState==='saved'?'已保存':p.service.saveState==='saving'?'保存中':'保存失败，请重试'}</span>}</div>
+        {!immersive&&<p class="ef-shortcut-hint">快捷键：←/→ 切题 · A-D 或 1-4 作答 · M 标记疑问 · 点击图片可放大预览</p>}
     </section>;
 }
 function Report({p,go,run}:Props){

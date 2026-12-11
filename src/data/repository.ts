@@ -1,7 +1,7 @@
 import {sameJson} from '../core';
 import type {Attempt,ExamConfig,KnowledgePoint,KnowledgePointProgress,Paper,Question,QuestionBank,WrongQuestionStatus,OriginalPaperDefinition} from '../types/domain';
 import {Storage,safePath} from './storage';
-import {meta,now,clone} from '../core';
+import {meta,now,clone,mapConcurrent} from '../core';
 import {seedExam,sampleQuestions,seedKnowledge} from '../seed';
 import {validateQuestion,duplicateSimilarity,questionFingerprint} from '../domain/validation';
 import {validateExam} from './config';
@@ -12,8 +12,14 @@ import {CompactBankStore,decodeCompactFile} from './compact-banks';
 import type {LoopState} from '../learning/model';
 
 export interface LearningState {schemaVersion:1;progress:Record<string,KnowledgePointProgress>;wrong:Record<string,WrongQuestionStatus>;appliedAttemptIds:string[]}
+export interface BackupRetentionPolicy {
+    maxBankSnapshots: number;
+    maxDeletedPaperBackups: number;
+    maxManualBackups: number;
+}
 export class Repository {
     loopData?:LoopState;
+    backupRetention:BackupRetentionPolicy={maxBankSnapshots:5,maxDeletedPaperBackups:10,maxManualBackups:10};
     private mutation:Promise<void>=Promise.resolve();
     private stateMutation:Promise<void>=Promise.resolve();
     private originalPaperMutation:Promise<void>=Promise.resolve();
@@ -23,7 +29,7 @@ export class Repository {
     state:LearningState={schemaVersion:1,progress:{},wrong:{},appliedAttemptIds:[]};
     constructor(public storage:Storage,public root:string,private yaml:{parse:(text:string)=>unknown;stringify:(value:unknown)=>string}={parse:JSON.parse,stringify:value=>JSON.stringify(value,null,2)}) {safePath(root);storage.conflictRegistry=this.path('state/conflicts.json');}
     path(relative:string):string {return `${this.root}/${safePath(relative)}`;}
-    private get bankStore(){return new CompactBankStore(this.storage,this.root);}
+    private get bankStore(){return new CompactBankStore(this.storage,this.root,this.backupRetention.maxBankSnapshots);}
     async load():Promise<void> {
         for(const dir of ['config','banks','papers','attempts','knowledge','state','_backup']) await this.storage.mkdir(this.path(dir));
         const config=await this.storage.readJson<{schemaVersion:number;exams:ExamConfig[]}>(this.path('config/exams.json'));
@@ -40,26 +46,28 @@ export class Repository {
         this.originalPapers=originals?originalPapersSchema.parse(originals).papers:[];
         if(new Set(this.originalPapers.map(originalPaperKey)).size!==this.originalPapers.length)throw new Error('原卷配置存在重复身份');
         for(const bank of this.banks)for(const q of bank.questions)validateQuestion(q);
-        this.papers=await this.loadFolder<Paper>('papers'); this.attempts=await this.loadFolder<Attempt>('attempts');
-        this.knowledge=[];
-        for(const path of await this.storage.list(this.path('knowledge'))) if(path.endsWith('.md')&&!path.includes('.conflict-')) {
+        [this.papers,this.attempts]=await Promise.all([this.loadFolder<Paper>('papers'),this.loadFolder<Attempt>('attempts')]);
+        const knowledgeFiles=(await this.storage.list(this.path('knowledge'))).filter(path=>path.endsWith('.md')&&!path.includes('.conflict-'));
+        this.knowledge=await mapConcurrent(knowledgeFiles,8,async path=>{
             const text=await this.storage.readText(path);
             const match=text?.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
             if(!match)throw new Error(`知识点格式无效：${path}`);
             // JSON is a strict subset of YAML; write frontmatter without a YAML runtime dependency.
-            const kp=this.yaml.parse(match[1]!) as KnowledgePoint; kp.definition=match[2]!.replace(/^# .*\r?\n\r?\n/,''); this.knowledge.push(kp);
-        }
+            const kp=this.yaml.parse(match[1]!) as KnowledgePoint; kp.definition=match[2]!.replace(/^# .*\r?\n\r?\n/,''); return kp;
+        });
         this.state=await this.storage.readJson<LearningState>(this.path('state/learning.json'))??this.state;
         if(this.state.schemaVersion!==1)throw new Error('学习状态版本不支持');
         this.banks=this.banks.map(b=>bankSchema.parse(b)) as QuestionBank[];this.papers=this.papers.map(p=>paperSchema.parse(p)) as Paper[];this.attempts=this.attempts.map(a=>attemptSchema.parse(a)) as Attempt[];
         this.knowledge=this.knowledge.map(k=>knowledgeSchema.parse(k)) as KnowledgePoint[];this.state=learningSchema.parse(this.state) as LearningState;
     }
     private async loadFolder<T extends {schemaVersion:number}>(folder:string):Promise<T[]> {
-        const result:T[]=[];
-        for(const path of await this.storage.list(this.path(folder)))if(path.endsWith('.json')&&!path.includes('.conflict-')) {
-            const value=await this.storage.readJson<T>(path); if(value){if(value.schemaVersion!==1)throw new Error(`不支持的数据版本：${path}`);result.push(value);}
-        }
-        return result;
+        const files=(await this.storage.list(this.path(folder))).filter(path=>path.endsWith('.json')&&!path.includes('.conflict-'));
+        const loaded=await mapConcurrent(files,8,async path=>{
+            const value=await this.storage.readJson<T>(path);
+            if(value&&value.schemaVersion!==1)throw new Error(`不支持的数据版本：${path}`);
+            return value;
+        });
+        return loaded.filter((value):value is T=>value!==null);
     }
     get questions():Question[]{return this.banks.flatMap(b=>b.questions);}
     saveOriginalPaper(value:OriginalPaperDefinition):Promise<void>{
@@ -121,30 +129,63 @@ export class Repository {
         return object.questions.map(q=>validateQuestion(q));
     }
     async importQuestions(raw:unknown,allowSimilar=false):Promise<{added:number;skipped:number}> {
-        const questions=this.parseImportedQuestions(raw);
-        const equivalent=(a:Question,b:Question)=>sameJson({...a,createdAt:'',updatedAt:'',extra:undefined},{...b,createdAt:'',updatedAt:'',extra:undefined});
-        for(const q of questions)validateQuestion(q,this.exams.find(e=>e.id===q.examId),this.knowledge.map(k=>k.id));
-        if(questions.some(q=>!this.exams.some(e=>e.id===q.examId)))throw new Error('考试不存在');
-        const incoming=new Map<string,Question>();
-        for(const q of questions){const same=this.questions.find(x=>x.id===q.id)??incoming.get(q.id);if(same&&!equivalent(same,q))throw new Error(`ID 冲突：${q.id}，请更换 ID 或通过编辑更新`);incoming.set(q.id,q);}
-        let added=0,skipped=0;
-        // 真题沿用现有批次分类，按题号保留成员；不再依赖原卷名称。
-        const fingerprintKey=async(q:Question)=>{
-            const real=q.source.type==='real_exam',no=q.source.questionNo?.trim();
-            return JSON.stringify([real?[q.examId,q.subjectId,realBatchName(q)]:null,real?(no&&/^\d+$/.test(no)?String(Number(no)):no??null):null,await questionFingerprint(q)]);
-        };
-        const fingerprints=new Set(await Promise.all(this.questions.map(fingerprintKey)));
-        for(const q of questions) {
-            const fingerprint=await fingerprintKey(q);
-            if(fingerprints.has(fingerprint)){skipped++;continue;}
-            const similar=this.questions.find(x=>x.id!==q.id&&duplicateSimilarity(x,q)>=0.9);
-            if(similar&&!allowSimilar)throw new Error('存在疑似重复题，请预览后确认仍导入');
-            const same=this.questions.find(x=>x.id===q.id);
-            if(same&&!equivalent(same,q))throw new Error(`ID 冲突：${q.id}，请更换 ID 或通过编辑更新`);
-            if(same){skipped++;continue;}
-            await this.saveQuestion(q);fingerprints.add(fingerprint);added++;
-        }
-        return {added,skipped};
+        let outcome={added:0,skipped:0};
+        const next=this.mutation.catch(()=>{}).then(async()=>{
+            const questions=this.parseImportedQuestions(raw);
+            const equivalent=(a:Question,b:Question)=>sameJson({...a,createdAt:'',updatedAt:'',extra:undefined},{...b,createdAt:'',updatedAt:'',extra:undefined});
+            for(const q of questions)validateQuestion(q,this.exams.find(e=>e.id===q.examId),this.knowledge.map(k=>k.id));
+            if(questions.some(q=>!this.exams.some(e=>e.id===q.examId)))throw new Error('考试不存在');
+            const incoming=new Map<string,Question>();
+            for(const q of questions){const same=this.questions.find(x=>x.id===q.id)??incoming.get(q.id);if(same&&!equivalent(same,q))throw new Error(`ID 冲突：${q.id}，请更换 ID 或通过编辑更新`);incoming.set(q.id,q);}
+
+            // 真题沿用现有批次分类，按题号保留成员；在内存中合并全部新题后一次性事务提交。
+            const fingerprintKey=async(q:Question)=>{
+                const real=q.source.type==='real_exam',no=q.source.questionNo?.trim();
+                return JSON.stringify([real?[q.examId,q.subjectId,realBatchName(q)]:null,real?(no&&/^\d+$/.test(no)?String(Number(no)):no??null):null,await questionFingerprint(q)]);
+            };
+            const existingQuestions=[...this.questions];
+            const fingerprints=new Set(await Promise.all(existingQuestions.map(fingerprintKey)));
+            const toInsert:Question[]=[];
+            let added=0,skipped=0;
+
+            for(const q of questions) {
+                const fingerprint=await fingerprintKey(q);
+                if(fingerprints.has(fingerprint)){skipped++;continue;}
+                const similar=existingQuestions.find(x=>x.id!==q.id&&duplicateSimilarity(x,q)>=0.9);
+                if(similar&&!allowSimilar)throw new Error('存在疑似重复题，请预览后确认仍导入');
+                const same=existingQuestions.find(x=>x.id===q.id);
+                if(same&&!equivalent(same,q))throw new Error(`ID 冲突：${q.id}，请更换 ID 或通过编辑更新`);
+                if(same){skipped++;continue;}
+                const prepared={...clone(q),updatedAt:now()};
+                toInsert.push(prepared);
+                existingQuestions.push(prepared);
+                fingerprints.add(fingerprint);
+                added++;
+            }
+
+            if(toInsert.length){
+                const nextBanks=clone(this.banks);
+                const timestamp=now();
+                for(const q of toInsert){
+                    const exam=this.exams.find(e=>e.id===q.examId);
+                    if(!exam||!exam.subjects.some(s=>s.id===q.subjectId))throw new Error('题库考试或科目不存在');
+                    let bank=nextBanks.find(b=>b.examId===q.examId&&b.subjectId===q.subjectId);
+                    if(!bank){
+                        bank={...meta('bank'),name:q.subjectId,examId:q.examId,subjectId:q.subjectId,questions:[]};
+                        nextBanks.push(bank);
+                    }
+                    bank.questions.push(q);
+                    bank.updatedAt=timestamp;
+                }
+                const validated=nextBanks.map(b=>bankSchema.parse(b) as QuestionBank);
+                await this.bankStore.save(validated,this.exams.flatMap(e=>e.subjects));
+                this.banks=validated;
+            }
+            outcome={added,skipped};
+        });
+        this.mutation=next;
+        await next;
+        return outcome;
     }
     async savePaper(paper:Paper):Promise<void> {
         if(this.papers.some(p=>p.id===paper.id))throw new Error('试卷不可变');
@@ -166,6 +207,9 @@ export class Repository {
             throw error;
         }
         this.papers=this.papers.filter(p=>p.id!==paperId);this.attempts=this.attempts.filter(a=>a.paperId!==paperId);
+        if(this.backupRetention.maxDeletedPaperBackups>0){
+            await this.storage.pruneFolders(this.path('_backup/deleted-papers'),this.backupRetention.maxDeletedPaperBackups).catch(()=>{});
+        }
     }
     saveAttempt(attempt:Attempt):Promise<void>{
         const snapshot=clone(attempt),previous=this.attemptMutations.get(attempt.id)??Promise.resolve();

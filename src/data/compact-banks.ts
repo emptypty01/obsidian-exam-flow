@@ -1,5 +1,5 @@
 import type {Question,QuestionBank} from '../types/domain';
-import {clone,now,id} from '../core';
+import {clone,now,id,mapConcurrent} from '../core';
 import {newQuestion} from '../seed';
 import {validateQuestion} from '../domain/validation';
 import {bankSchema} from './schemas';
@@ -84,7 +84,7 @@ export function compactBankDocuments(bank:QuestionBank,subject:{name:string;ques
 
 /** 平面 JSON 文件配合提交索引和恢复日志，避免跨年份移动失败时丢题。 */
 export class CompactBankStore {
-    constructor(private storage:Storage,private root:string){}
+    constructor(private storage:Storage,private root:string,private maxBankSnapshots=5){}
     private path(file:string){return `${this.root}/${safePath(file)}`;}
     private async apply(changes:Record<string,string|null>,expected:Record<string,string|null>){
         for(const [file,value] of Object.entries(changes)){
@@ -106,20 +106,23 @@ export class CompactBankStore {
         const index=await this.storage.readJson<BankIndex>(this.path('banks/index.json'));
         if(index){
             if(index.schemaVersion!==2||!Array.isArray(index.banks))throw new Error('题库索引版本不支持');
-            const banks:QuestionBank[]=[];
-            for(const entry of index.banks){
-                const questions:Question[]=[];
-                for(const name of entry.files){const raw=await this.storage.readJson(this.path(`banks/${safePath(name)}`));if(!raw)throw new Error(`题库分片缺失：${name}`);questions.push(...decodeCompactFile(raw,entry.bank));}
-                banks.push(bankSchema.parse({...entry.bank,questions}) as QuestionBank);
-            }
+            const banks=await mapConcurrent(index.banks,4,async entry=>{
+                const chunks=await mapConcurrent(entry.files,8,async name=>{
+                    const raw=await this.storage.readJson(this.path(`banks/${safePath(name)}`));
+                    if(!raw)throw new Error(`题库分片缺失：${name}`);
+                    return decodeCompactFile(raw,entry.bank);
+                });
+                return bankSchema.parse({...entry.bank,questions:chunks.flat()}) as QuestionBank;
+            });
             if(new Set(banks.flatMap(b=>b.questions.map(q=>q.id))).size!==banks.reduce((n,b)=>n+b.questions.length,0))throw new Error('题库存在重复题目 ID');
             return banks;
         }
-        const banks:QuestionBank[]=[];
-        for(const file of await this.storage.list(this.path('banks')))if(file.endsWith('.json')&&!file.includes('.conflict-')&&!file.split('/').at(-1)!.startsWith('.')){
-            const raw=await this.storage.readJson(file);if(raw)banks.push(bankSchema.parse(raw) as QuestionBank);
-        }
-        return banks;
+        const files=(await this.storage.list(this.path('banks'))).filter(file=>file.endsWith('.json')&&!file.includes('.conflict-')&&!file.split('/').at(-1)!.startsWith('.'));
+        const loaded=await mapConcurrent(files,8,async file=>{
+            const raw=await this.storage.readJson(file);
+            return raw?(bankSchema.parse(raw) as QuestionBank):null;
+        });
+        return loaded.filter((bank):bank is QuestionBank=>bank!==null);
     }
     async save(banks:QuestionBank[],subjects:{id:string;name:string;questionTypes:Question['type'][]}[]):Promise<void>{
         const journalFile=this.path('banks/.transaction.json');
@@ -136,13 +139,34 @@ export class CompactBankStore {
         }
         const indexFile=this.path('banks/index.json');
         const previous:Record<string,string|null>={};
-        for(const file of await this.storage.list(this.path('banks')))if(file.endsWith('.json')&&!file.includes('.conflict-')&&!file.split('/').at(-1)!.startsWith('.')){
-            previous[file]=await this.storage.readText(file);if(!(file in next)&&file!==indexFile)next[file]=null;
-        }
+        const existingFiles=(await this.storage.list(this.path('banks'))).filter(file=>file.endsWith('.json')&&!file.includes('.conflict-')&&!file.split('/').at(-1)!.startsWith('.'));
+        await mapConcurrent(existingFiles,8,async file=>{
+            previous[file]=await this.storage.readText(file);
+            if(!(file in next)&&file!==indexFile)next[file]=null;
+        });
         next[indexFile]=JSON.stringify(index,null,2);
-        for(const file of Object.keys(next))if(!(file in previous))previous[file]=await this.storage.readText(file);
-        // 在任何原文件变更前保存完整旧内容，解析审计等被精简字段也保留在这份备份。
-        await this.storage.writeJson(this.path(`_backup/banks/${id('migration')}/original.json`),{createdAt:now(),files:previous,banks:clone(banks)});
+        await mapConcurrent(Object.keys(next).filter(file=>!(file in previous)),8,async file=>{
+            previous[file]=await this.storage.readText(file);
+        });
+
+        // 校验实际变更的分片与索引结构，若无实质变更则跳过磁盘写入与备份快照。
+        const changedShardFiles=Object.keys(next).filter(file=>file!==indexFile&&next[file]!==previous[file]);
+        let indexChanged=true;
+        if(previous[indexFile]){
+            try{
+                const prevIndex=JSON.parse(previous[indexFile]!) as BankIndex;
+                indexChanged=prevIndex.schemaVersion!==index.schemaVersion||stable(prevIndex.banks)!==stable(index.banks);
+            }catch{indexChanged=true;}
+        }
+        if(!changedShardFiles.length&&!indexChanged)return;
+
+        // 仅增量备份本次受影响的旧分片与旧索引，大幅降低单次保存的快照体积与同步压力。
+        const backupFiles:Record<string,string|null>={};
+        for(const file of changedShardFiles)backupFiles[file]=previous[file]??null;
+        if(indexFile in previous)backupFiles[indexFile]=previous[indexFile]??null;
+        const snapshotTag=`migration_${now().replace(/[:.]/g,'-')}_${id('m').slice(2,10)}`;
+        await this.storage.writeJson(this.path(`_backup/banks/${snapshotTag}/original.json`),{createdAt:now(),changedFiles:changedShardFiles,files:backupFiles});
+
         const journal={previous,next};await this.storage.writeJson(journalFile,journal);
         try{
             const writes=Object.fromEntries(Object.entries(next).filter(([file,value])=>file!==indexFile&&value!==null));
@@ -151,5 +175,10 @@ export class CompactBankStore {
             await this.apply(Object.fromEntries(Object.entries(next).filter(([,value])=>value===null)),previous);
             await this.storage.adapter.remove(journalFile);
         }catch(error){const committed=await this.storage.readText(indexFile)===next[indexFile];await this.recover();if(!committed)throw error;}
+
+        // 事务成功提交后自动轮转旧的 migration_* 题库快照，避免 _backup 无限膨胀。
+        if(this.maxBankSnapshots>0){
+            await this.storage.pruneFolders(this.path('_backup/banks'),this.maxBankSnapshots,folder=>folder.split('/').at(-1)!.startsWith('migration_')).catch(()=>{});
+        }
     }
 }

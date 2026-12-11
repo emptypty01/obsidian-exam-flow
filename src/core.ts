@@ -26,3 +26,21 @@ export function errorMessage(error:unknown):string{
     const code=message.split('：')[0]!;
     return codes[code]??(error instanceof Error&&error.name==='ZodError'?`数据格式校验失败，请核对字段：${message}`:message);
 }
+
+/** 有界并发映射，按原数组顺序返回结果。 */
+export async function mapConcurrent<T, R>(items: readonly T[], limit: number, worker: (item: T, index: number) => Promise<R>): Promise<R[]> {
+    if (!items.length) return [];
+    const results = new Array<R>(items.length);
+    const workerCount = Math.min(Math.max(1, Math.floor(limit)), items.length);
+    let cursor = 0;
+
+    async function runWorker(): Promise<void> {
+        while (cursor < items.length) {
+            const currentIndex = cursor++;
+            results[currentIndex] = await worker(items[currentIndex]!, currentIndex);
+        }
+    }
+
+    await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    return results;
+}

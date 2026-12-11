@@ -4,6 +4,8 @@
   "private": true,
   "scripts": {
     "build": "tsc --noEmit && node esbuild.config.mjs",
+    "build:dev": "tsc --noEmit && node esbuild.config.mjs --dev",
+    "deploy": "npm run build && node scripts/deploy-vault.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

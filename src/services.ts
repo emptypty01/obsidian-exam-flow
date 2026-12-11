@@ -10,7 +10,7 @@ import {isOrderedRealPaper} from './domain/original-paper';
 
 export class ExamService {
     private finishing?:Promise<void>;
-    private checking?:Promise<void>;
+    private checking?:Promise<boolean>;
     current?:Attempt;
     saveState:'saved'|'saving'|'failed'='saved';
     private timer?:ReturnType<typeof setTimeout>;
@@ -58,16 +58,21 @@ export class ExamService {
         const paper=this.repo.papers.find(p=>p.id===attempt.paperId)!;
         await this.repo.mutateState(state=>state.appliedAttemptIds.includes(attempt.id)?state:({...state,progress:updateProgress(paper,attempt,state.progress,this.repo.knowledge,this.repo.attempts,this.repo.papers),appliedAttemptIds:[...state.appliedAttemptIds,attempt.id]}));
     }
-    checkDeadline():Promise<void>{
+    checkDeadline():Promise<boolean>{
         if(this.checking)return this.checking;
-        this.checking=this.checkAllDeadlines().finally(()=>{this.checking=undefined;});return this.checking;
+        const promise=this.checkAllDeadlines().finally(()=>{this.checking=undefined;});
+        this.checking=promise;
+        return promise;
     }
-    private async checkAllDeadlines():Promise<void>{
+    private async checkAllDeadlines():Promise<boolean>{
         const expired=this.repo.attempts.filter(a=>a.status==='in_progress'&&Date.now()>=Date.parse(a.deadlineAt));
+        if(!expired.length)return false;
         for(const attempt of expired){
             if(this.current?.id===attempt.id)await this.finish();
             else{const paper=this.repo.papers.find(p=>p.id===attempt.paperId);if(!paper)continue;const result=submitAttempt(paper,attempt);await this.repo.saveAttempt(result);await this.applyProgress(result);}
         }
+        this.changed();
+        return true;
     }
     async recover():Promise<void>{
         for(const attempt of this.repo.attempts){

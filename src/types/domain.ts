@@ -409,6 +409,8 @@ export interface WrongQuestionEntry {
 
 export interface LLMProviderSettings {
   supportsImages?: boolean;
+  /** 发送给多模态模型前在内存中缩放图片的最大边长（px），0 表示保持原图尺寸。 */
+  imageMaxDimension?: number;
   provider: 'openai_compatible';
   baseUrl: string;
   model: string;
@@ -446,6 +448,12 @@ export interface ExamFlowSettings {
   llm: LLMProviderSettings;
   backup: {
     lastBackupAt?: IsoDateTime;
+    /** 每次保存题库时自动保留的最近快照份数，0 表示不自动清理。 */
+    maxBankSnapshots?: number;
+    /** 删除试卷留档目录保留份数，0 表示不自动清理。 */
+    maxDeletedPaperBackups?: number;
+    /** 手动整库备份保留份数，0 表示不自动清理。 */
+    maxManualBackups?: number;
   };
 }
 

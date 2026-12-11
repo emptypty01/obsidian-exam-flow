@@ -11,6 +11,7 @@ import {CompatibleProvider} from './ai/provider';
 import {confirm,choose,editJson,pickFile,download} from './ui/dialogs';
 import {AppView} from './ui/app';
 import {parseBundle,previewBundle,restoreBundle,writeBackup,recoverFile} from './data/backup';
+import {inspectStorage,pruneBackups,removeOrphanFiles} from './data/maintenance';
 import {validateExam} from './data/config';
 import {newQuestion} from './seed';
 import {paperRequirements} from './domain/core-paper';
@@ -56,6 +57,7 @@ export default class ExamFlowPlugin extends Plugin {
         const device=String(this.loadDevice('examflow.deviceId')??id('device'));this.saveDevice('examflow.deviceId',device);
         this.cacheKey=String(this.loadDevice('examflow.cacheNamespace')??id('cache'));this.saveDevice('examflow.cacheNamespace',this.cacheKey);
         this.repo=new Repository(new Storage(this.app.vault.adapter,device),this.settings.dataFolder,{parse:parseYaml,stringify:stringifyYaml});
+        this.syncBackupRetention();
         this.repo.storage.recoverJson=path=>recoverFile(this.repo,path);
         this.repo.storage.recovered=path=>new Notice(`已从最近有效备份加载 ${path}，原损坏文件与副本保留；请核对后保存。`,10000);
         try{await this.repo.load();await this.repo.migrateBanks();}catch(error){this.error(error);throw error;}
@@ -71,13 +73,25 @@ export default class ExamFlowPlugin extends Plugin {
         this.addCommand({id:'import-bank',name:'导入题库',callback:()=>this.run(()=>this.importBank())});
         this.addCommand({id:'backup',name:'导出备份',callback:()=>this.run(()=>this.backup())});
         this.addSettingTab(new SettingsTab(this));
-        this.registerInterval(window.setInterval(()=>this.run(()=>this.service.checkDeadline()),1000));
+        // 仅在存在进行中答卷时检查超时，避免平时每秒触发全局重渲染。
+        this.registerInterval(window.setInterval(()=>{
+            if(!this.repo.attempts.some(a=>a.status==='in_progress'))return;
+            void this.service.checkDeadline().catch(this.error);
+        },1000));
         this.registerDomEvent(document,'visibilitychange',()=>{this.run(()=>this.service.flush());});
         this.registerDomEvent(window,'blur',()=>{this.run(()=>this.service.flush());});
         this.registerDomEvent(window,'beforeunload',()=>{void this.service.flush().catch(this.error);});
     }
     onunload(){this.operationController?.abort();void this.service?.flush().catch(this.error);this.apiKey='';}
-    async saveSettings(){await this.saveData(parseSettings(this.settings));}
+    syncBackupRetention(){
+        if(!this.repo)return;
+        this.repo.backupRetention={
+            maxBankSnapshots:this.settings.backup.maxBankSnapshots??5,
+            maxDeletedPaperBackups:this.settings.backup.maxDeletedPaperBackups??10,
+            maxManualBackups:this.settings.backup.maxManualBackups??10,
+        };
+    }
+    async saveSettings(){this.settings=parseSettings(this.settings);this.syncBackupRetention();await this.saveData(this.settings);}
     createProvider(){
         this.provider=new CompatibleProvider(this.settings.llm,()=>this.apiKey,async(url,headers,body,signal,onDelta)=>{
             if(signal.aborted)throw new Error('llm_aborted');
@@ -126,8 +140,34 @@ export default class ExamFlowPlugin extends Plugin {
         if(!await this.app.vault.adapter.exists(path))throw new Error(`图片附件缺失：${path}`);
         const data=new Uint8Array(await this.app.vault.adapter.readBinary(path));
         if(data.length>12*1024*1024)throw new Error('单张图片超过 12MB，请先缩小后重试');
-        let binary='';for(let i=0;i<data.length;i+=8192)binary+=String.fromCharCode(...data.subarray(i,i+8192));
         const ext=path.split('.').at(-1)!.toLowerCase(),mime=ext==='jpg'?'jpeg':ext;
+
+        // 发送给多模态模型前，若配置了最大边长且运行环境支持 Canvas，则在内存中按比例缩放以降低 Token 成本（不修改磁盘原图）。
+        const maxDim=this.settings.llm.imageMaxDimension??1600;
+        if(maxDim>0&&ext!=='gif'&&typeof createImageBitmap==='function'&&typeof document!=='undefined'){
+            try{
+                const blob=new Blob([data],{type:`image/${mime}`});
+                const bitmap=await createImageBitmap(blob);
+                try{
+                    const longest=Math.max(bitmap.width,bitmap.height);
+                    if(longest>maxDim){
+                        const scale=maxDim/longest;
+                        const canvas=document.createElement('canvas');
+                        canvas.width=Math.max(1,Math.round(bitmap.width*scale));
+                        canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+                        const ctx=canvas.getContext('2d');
+                        if(ctx){
+                            ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+                            const resized=canvas.toDataURL('image/webp',0.88);
+                            if(resized.startsWith('data:image/webp;base64,'))return resized;
+                            return canvas.toDataURL('image/jpeg',0.88);
+                        }
+                    }
+                }finally{bitmap.close();}
+            }catch{/* 环境不支持解码或 Canvas 失败时安全回退发送原图 */}
+        }
+
+        let binary='';for(let i=0;i<data.length;i+=8192)binary+=String.fromCharCode(...data.subarray(i,i+8192));
         return `data:image/${mime};base64,${btoa(binary)}`;
     };
     async analyzeWrong(scope:AnalysisScope){const result=await this.wrongAnalysis.run(scope,this.operationController?.signal);this.notify();new Notice(`分析完成 ${result.completed}，跳过 ${result.skipped}，失败 ${result.failed}；详情见错题中心`,8000);}
@@ -237,6 +277,35 @@ class SettingsTab extends PluginSettingTab {
             p.operationController?.abort();s.llm=value.llm;await p.saveSettings();p.createProvider();
         })));
         new Setting(c).setName('备份与恢复').setDesc(`上次备份：${s.backup.lastBackupAt??'尚无'}`).addButton(b=>b.setButtonText('备份').onClick(()=>p.run(()=>p.backup()))).addButton(b=>b.setButtonText('恢复').onClick(()=>p.run(()=>p.restore())));
+        new Setting(c).setName('题库自动快照保留份数').setDesc('每次保存题库时自动保留最近 N 份增量快照（0 表示不自动清理）。').addText(t=>t.setValue(String(s.backup.maxBankSnapshots??5)).onChange(v=>{const n=Number(v);if(Number.isInteger(n)&&n>=0&&n<=200){s.backup.maxBankSnapshots=n;p.run(()=>p.saveSettings());}}));
+        new Setting(c).setName('存储与附件维护').setDesc('查看 ExamFlow 目录占用、清理旧题库快照或扫描 files/ 中未被引用的孤立图片。')
+            .addButton(b=>b.setButtonText('存储体检').onClick(()=>p.run(async()=>{
+                const report=await inspectStorage(p.repo,s.knowledgeFolder);
+                const fmt=(bytes:number)=>bytes>=1024*1024?`${(bytes/1024/1024).toFixed(2)} MB`:`${(bytes/1024).toFixed(1)} KB`;
+                const lines=[
+                    `数据目录总计：${fmt(report.totalBytes)}（${report.totalFiles} 个文件）`,
+                    ...report.sections.map(sec=>`- ${sec.name}/：${fmt(sec.bytes)}（${sec.fileCount} 文件）`),
+                    '',
+                    `自动题库快照：${report.bankSnapshotCount} 份；删除试卷留档：${report.deletedPaperBackupCount} 份；手动整库备份：${report.manualBackupCount} 份`,
+                    `孤立未引用图片：${report.orphanAttachments.length} 个（${fmt(report.orphanBytes)}）`,
+                    ...report.orphanAttachments.slice(0,20).map(item=>`  · ${item.path} (${fmt(item.bytes)})`),
+                ];
+                await confirm(p.app,'存储与附件体检报告',lines.join('\n'));
+            })))
+            .addButton(b=>b.setButtonText('清理旧快照').onClick(()=>p.run(async()=>{
+                if(!await confirm(p.app,'清理题库自动快照','将删除 _backup/banks/ 下的所有历史保存快照（不影响当前正式题库与手动整库备份）。是否继续？'))return;
+                const res=await pruneBackups(p.repo,{clearBankSnapshots:true});
+                new Notice(`已清理 ${res.removedFolders.length} 个题库快照目录`);
+            })))
+            .addButton(b=>b.setButtonText('清理孤立图片').onClick(()=>p.run(async()=>{
+                const report=await inspectStorage(p.repo,s.knowledgeFolder);
+                if(!report.orphanAttachments.length){new Notice('未发现孤立图片附件');return;}
+                const fmt=(bytes:number)=>bytes>=1024*1024?`${(bytes/1024/1024).toFixed(2)} MB`:`${(bytes/1024).toFixed(1)} KB`;
+                const preview=report.orphanAttachments.slice(0,20).map(item=>`- ${item.path} (${fmt(item.bytes)})`).join('\n');
+                if(!await confirm(p.app,'确认清理孤立图片',`发现 ${report.orphanAttachments.length} 个未被引用的图片（共 ${fmt(report.orphanBytes)}），清理前会再次核验引用：\n\n${preview}`))return;
+                const res=await removeOrphanFiles(p.repo,report.orphanAttachments.map(item=>item.path),s.knowledgeFolder);
+                new Notice(`已清理 ${res.removed.length} 个孤立图片${res.skipped.length?`，跳过 ${res.skipped.length} 个`:''}`);
+            })));
         new Setting(c).setName('考试配置').setDesc('JSON 或含 JSON 代码块的 Markdown；科目、章节与考纲骨架可编辑。').addButton(b=>b.setButtonText('导入').onClick(()=>p.run(()=>p.importExam()))).addButton(b=>b.setButtonText('编辑').onClick(()=>editJson(p.app,'考试配置',p.repo.exams,async values=>{await p.repo.saveExams(values.map(validateExam));p.notify();})));
         new Setting(c).setName('同步冲突').addButton(b=>b.setButtonText('查看冲突').onClick(()=>p.run(async()=>{p.route='conflicts';await p.open();})));
         c.createEl('p',{text:'题库格式 v2；历史试卷兼容 v1。日志和导出不包含 API Key。AI 评分仅供参考。'});
